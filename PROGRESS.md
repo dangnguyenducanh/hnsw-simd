@@ -152,6 +152,57 @@ API level (`idx.search()` per query, unchanged API): Numba 9,546 / 3,173 vs C++ 
 **Files:** `cpp/search_common.h`, `cpp/search_impl.h`, `cpp/search_scalar.cpp`, `cpp/search_avx2.cpp`, `cpp/module.cpp`, `CMakeLists.txt`, `hnsw.py`, `test_cpp.py`, `conftest.py`,
 `parity_agnews.py`, `perf_ladder.py`, `ladder_table.py`, `results/parity_agnews.csv`, `results/ladder_agnews.csv`, `results/ladder_agnews.md`, `PERF_LOG.md`.
 
+### Step 3 (build agent 3 of 4): M4 benchmarks on AG News and GloVe-100, 1 and 4 threads — 2026-12-10
+
+**Resumed state.** An earlier stopped run had finished all five benchmark runs (commits `7c93a59` ann_benchmark.py, `f381904` summarize.py + run_m4.sh); no
+job was still running (`ps` clean). GloVe files kept as they were (load 15-33). The three AG News files had been timed at load 39-80 and showed per-rep spreads of
+2-4x (Numba f32 4-thread batch was only 1.14x its 1-thread batch). The host load was 16 at the start of this step, so the three AG News files were **rerun**
+(old CSVs kept in `results/run1_load47-80/`, old logs in `logs/run1/`, not deleted).
+
+**What exists** (`ann_benchmark.py` 281 lines, `summarize.py`, `run_m4.sh`): 8 variants (Numba f32/int8, C++ scalar/AVX2 f32/int8 with the `best` rung, hnswlib 0.8.0, FAISS 1.16.1 HNSWFlat), same vectors, M=16,
+ef_construction=100, seed 0, 1 build thread. Per-query mode = a Python loop of single `search()` / `knn_query` / `search` calls; batch mode = one call for all queries. Engine order rotated every rep, ef grids
+of 18 values (AG News) and the GloVe grid, ratios paired per rep. Commands (exact, as run by `run_m4.sh`, `SKIP_GLOVE=1` for the AG News rerun):
+`taskset -c 3 python ann_benchmark.py --dataset agnews --mode query --threads 1` (9 reps, 500 queries), `... --mode batch --threads 1` (core 3),
+`taskset -c 4-7 python ann_benchmark.py --dataset agnews --mode batch --threads 4 --wait-for logs/done_agnews_batch_t1` (4000 queries per call), and the same for `--dataset glove`
+(5 reps, 2000 queries; single-thread on core 3, 4-thread on cores 4-7), all under `/usr/bin/time -v` and `CUDA_VISIBLE_DEVICES=`. `python summarize.py` writes `results/summary.md` and the two PNGs (160 KB each).
+The 4-thread chain builds its indexes while the 1-thread chain is timing but waits before timing anything, so no two timings overlap.
+
+**Measured (final files, `results/summary.md`).** AG News per-query, 1 thread, load 20-23, 9 reps; QPS at the smallest ef with recall >= 0.95 (ef 28 for everyone except FAISS, ef 24):
+Numba f32 11,723 [10,510-12,086] (0.951); Numba int8 16,974 (1.45x); hnswlib 11,259 (0.96x); FAISS 16,766 (1.41x); C++ scalar f32 8,726 (**0.75x**); C++ AVX2 f32 18,815 [18,081-19,647] (**1.67x** [1.54-1.76] Numba f32, 1.71x hnswlib);
+C++ scalar int8 9,085 (0.78x); **C++ AVX2 int8 36,277 [30,844-38,532] (3.18x [2.63-3.42] Numba f32, recall 0.952)**. Like for like with the Numba twin at the same ef: AVX2 f32 1.67x, AVX2 int8 2.17x [1.82-2.35], scalar f32 0.75x, scalar int8 0.53x.
+Candidate CV numbers (best variant = C++ AVX2 int8, recall 0.952; f32 given next to it because hnswlib and Numba f32 are f32): X = 3.18x vs Numba f32 (f32 vs f32: 1.67x); Y = 3.27x the QPS of hnswlib (f32 vs f32: 1.71x),
+so "[Y]% within hnswlib" does not apply: C++ is faster, not slower. Batch, 1 thread: AVX2 int8 3.65x [3.48-4.66], AVX2 f32 1.69x; 4-thread batch: AVX2 int8 148,293 QPS (3.77x Numba f32 at 4 threads), AVX2 f32 1.40x [1.00-1.69].
+GloVe at recall 0.90 (load 15-33, 5 reps; ef 448, int8 needs 576): C++ AVX2 f32 2,583 QPS = 2.07x Numba f32 [1.97-2.41] and 1.81x hnswlib; C++ scalar f32 is 1.42x Numba f32 (memory-bound graph, the prefetch and the fixed heaps pay even without SIMD);
+C++ AVX2 int8 1.44x; **Numba int8 is slower than Numba f32 on GloVe (0.83x) and C++ scalar int8 is 0.61x**: with d=100 the int8 row is only 100 B and the int8 search needs ef 576 against 448 for f32 (lower recall per ef). GloVe 4-thread batch: AVX2 f32 1.92x, AVX2 int8 1.59x.
+Where C++ loses (stated for the README): the scalar kernels on AG News (0.75x f32, 0.53x int8 vs Numba twin: LLVM vectorizes Numba's loop, the scalar C++ one is built not to), and int8 scalar on GloVe.
+
+**Acceptance checks.**
+- Reference reproduction (AG News, ef 16/32/64/128): Numba f32 0.913/0.959/0.982/0.994, hnswlib 0.914/0.957/0.982/0.995, FAISS 0.922/0.962/0.983/0.991, Numba int8 0.911/0.959/0.976/0.989: max difference to the reference table 0.0004 (limit 0.01). GloVe Numba f32 0.811 at ef 128 (ref 0.814) and 0.909 at ef 512 (ref 0.910): -0.003 / -0.001 (limit 0.01).
+- Every C++ variant against its Numba twin at every ef: max abs recall difference **0.0000** over 72 + 72 + 72 + 56 + 56 cells (limit 0.002).
+- Peak RSS: AG News 1.72 GB (`/usr/bin/time -v`, `logs/time_agnews_*.txt`), GloVe **2.98 GB** (2,982,468 KB, 3 GB cap = 3,145,728 KB; no split-process fallback needed, but only 5% below the cap).
+- Files: `results/agnews_query_t1.csv`, `agnews_batch_t1.csv`, `agnews_batch_t4.csv`, `glove_query_t1.csv`, `glove_batch_t4.csv` (every variant x ef, per-rep QPS, load start/end, peak RSS columns), `results/summary.md`, `results/agnews_recall_qps.png`, `results/glove_recall_qps.png`.
+- `pytest -q test_cpp.py test_engine.py` 92 passed (log `logs/pytest_step3.log`).
+
+**"Looks too good" check (C++ AVX2 f32 1.7x hnswlib, 3.3x with int8).** Looked for a slow or mis-configured baseline.
+(1) The baselines reproduce the old repo's committed per-query microseconds: ours / reference at ef 16/32/64/128 = Numba 1.00/1.10/1.08/1.03, hnswlib 0.98/1.06/1.03/1.05, FAISS 0.99/1.07/1.02/1.06 (load 20-23 here vs ~8 there; table in `summary.md`),
+so none of the three is artificially slow. (2) The installed hnswlib 0.8.0 `.so` was compiled for this CPU: `objdump -d` finds 224 `ymm` instructions and 59 `vfmadd` in it. (3) hnswlib is single-threaded (`set_num_threads(1)`), uses the same
+M, ef_construction, seed, `ip` space on normalized vectors, and reaches the same recall at the same ef (0.950 at ef 28). (4) Per-call Python overhead does not explain it: in batch mode (one call, no per-query Python) hnswlib is still 0.80-0.96x Numba f32 and AVX2 f32 is 1.69x Numba.
+(5) Spread is small now (per-rep ratio 1.54-1.76). Conclusion: the numbers stand. The likely cause, **not verified in hnswlib's source by an experiment**: hnswlib prefetches one cache line per neighbor and takes a per-node mutex, our `best` rung prefetches
+the whole vector row of the next neighbors (PERF_LOG R5), and the int8 gain is the 4x smaller row. FAISS is the closer competitor (C++ AVX2 f32 1.12x FAISS, int8 2.2x).
+**Noise lesson:** the first AG News pass (load 39-80, `results/run1_load47-80/`) gave 3.25x / 1.71x with per-rep ranges 2.21-4.91 / 1.55-2.81 and 4-thread Numba f32 only 1.14x of its 1-thread rate; the rerun at load ~20 gives 3.18x / 1.67x with tight ranges, i.e. the point estimates agree and only the spread moved.
+
+**Stretch S1 (SIFT-1M, L2) and S2 (GloVe M=32, efC=200): not run.** S1 needs an L2 metric in the build path of both backends (an engine change, Decision 4) and S2 needs one more single-core build of about 25 min per engine
+x 4 index kinds plus a 3 GB-capped second GloVe run; neither is needed for the headline (AG News at 0.95, GloVe at 0.90) and step 4 (README) is next. They remain optional.
+
+**Problems / what to know**
+1. The first AG News pass was noisy (load up to 80); rerun, see above. GloVe was not rerun (load 15-33, ranges are within 10-25%).
+2. `git_sha` in the AG News CSVs is `f381904+dirty` (the working tree had the `summarize.py` / `run_m4.sh` edits of this step, no engine or benchmark change since `f381904`); GloVe rows say `f381904+dirty` too.
+3. The headline "best C++ variant" is int8, which is quantized (recall 0.952 vs 0.951 at the same ef 28, but a different index): `summarize.py` now prints the f32 line next to it.
+4. GloVe peak RSS is close to the cap (2.98 of 3.0 GB, because ours f32 + int8 + hnswlib + FAISS are in one process, SPEC 8); a longer-dimension dataset would need `--engines` splitting.
+5. 4-thread scaling on this host is sub-linear (C++ AVX2 int8 148k vs 36k per-query = 4.1x including batch; f32 55k vs 18.8k = 2.9x): shared E/P-cores and one memory system (see PERF_LOG R8).
+
+**Files:** `ann_benchmark.py`, `summarize.py`, `run_m4.sh`, `results/*.csv`, `results/summary.md`, `results/*.png`, `results/run1_load47-80/*`.
+
 ## Decisions
 
 Made while writing SPEC.md (2026-12-09), in place of asking the owner:
@@ -237,3 +288,9 @@ Made during step 2 (2026-12-10):
 37. **`HNSW_NATIVE` is a second module name** (`HNSW_MODULE_NAME=_hnswcpp_native`, own build dir) so both builds are timed in the same interleaved loop; result: no gain, the portable build stays the default.
 38. **Parity file includes every rung of both kernels**, not only `best` (SPEC asked for each kernel): 152 rows, all 100% identical.
 
+Made during step 3 (2026-12-10):
+
+39. **AG News files rerun at load ~20** (the first pass at load 39-80 had 2-4x per-rep spreads); the first pass is kept in `results/run1_load47-80/` as evidence, GloVe not rerun.
+40. **Headline reports two lines**: best C++ variant (AVX2 int8) and the same-precision line (AVX2 f32) against hnswlib/Numba f32, because comparing quantized int8 with f32 engines alone would overstate the gain.
+41. **S1 and S2 not run** (reasons in the step 3 log); the CV bullet's [dataset] stays AG News 120k at recall 0.95.
+42. **Y is negative** (C++ faster than hnswlib), so the bullet's "within [Y]% of hnswlib" must be reworded in step 4 as "[n]x the QPS of hnswlib at equal recall" with the f32 figure first.

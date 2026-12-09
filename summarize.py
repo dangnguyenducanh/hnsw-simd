@@ -35,6 +35,8 @@ COLOR = {"numba_f32": "#1f77b4", "numba_int8": "#8fb8de", "cpp_scalar_f32": "#fd
          "cpp_scalar_int8": "#f4a3a3", "cpp_avx2_int8": "#d62728", "hnswlib": "#2ca02c", "faiss": "#9467bd"}
 TWIN = {"cpp_scalar_f32": "numba_f32", "cpp_avx2_f32": "numba_f32", "cpp_scalar_int8": "numba_int8", "cpp_avx2_int8": "numba_int8"}
 # SPEC 5 reference table (old repo's README at 50bb1b1): recall@10 at ef 16/32/64/128
+# us per query of the old repo's committed README (load ~8), ef 16/32/64/128: do the three baselines run as fast here as there?
+REF_US = {"numba_f32": (59, 87, 143, 255), "hnswlib": (63, 96, 163, 282), "faiss": (44, 68, 118, 212)}
 REF_AG = {"numba_f32": (0.913, 0.959, 0.982, 0.994), "hnswlib": (0.914, 0.957, 0.982, 0.995),
           "faiss": (0.922, 0.962, 0.983, 0.991), "numba_int8": (0.911, 0.959, 0.976, 0.989)}
 REF_GLOVE = {128: 0.814, 512: 0.910}  # Numba f32 recall at ef 128 / 512 (old repo working tree, SPEC 2)
@@ -102,7 +104,7 @@ def section(key, rows, thr):
                f"{min(loads):.0f}-{max(loads):.0f} (median {np.median(loads):.0f}), git {any_r['git_sha']}, "
                f"peak RSS {max(r['peak_rss_mb'] for v in rows.values() for r in v.values()):.0f} MB.\n")
     nb, hl = cell(rows, "numba_f32", thr), cell(rows, "hnswlib", thr)
-    out.append("| variant | ef | recall@10 | QPS median [min-max] | x Numba f32 (per rep) | vs hnswlib (per rep, + = slower) | build s |")
+    out.append("| variant | ef | recall@10 | QPS median [min-max] | x Numba f32 (per rep) | x hnswlib (per rep) | build s |")
     out.append("|---|---:|---:|---|---|---|---:|")
     for v in ORDER:
         c = cell(rows, v, thr)
@@ -110,7 +112,7 @@ def section(key, rows, thr):
             out.append(f"| {LABEL[v]} | - | - | not reached" + (" (variant missing)" if v not in rows else "") + " | | | |")
             continue
         out.append(f"| {LABEL[v]} | {c['ef']} | {c['recall']:.3f} | {fmt_qps(c)} | {fmt_ratio(ratio(c, nb))} | "
-                   f"{fmt_ratio(ratio(c, hl), pct=True)} | {c['build_s']:.0f} |")
+                   f"{fmt_ratio(ratio(c, hl))} | {c['build_s']:.0f} |")
     out.append("")
     # like-for-like at identical ef: the cells of a pair ran interleaved in the same pass
     out.append("Like for like (same ef, same pass: the C++ variant and its Numba twin return the same recall):\n")
@@ -123,10 +125,14 @@ def section(key, rows, thr):
             out.append(f"| {LABEL[v]} | {LABEL[TWIN[v]]} | {c['ef']} | {c['recall']:.4f} / {t['recall']:.4f} | {fmt_ratio(ratio(c, t))} |")
     out.append("")
     b = best_cpp(rows, thr)
-    if b and nb and hl:
-        c = cell(rows, b, thr)
+    # the best variant is int8 (quantized: it trades a little recall for 4x less memory traffic); the f32 row is the
+    # like-for-like precision against hnswlib and Numba f32, so both are stated
+    for v, what in ((b, "Best C++ variant"), ("cpp_avx2_f32", "Same precision (f32) as hnswlib")):
+        if not (v and nb and hl and cell(rows, v, thr)) or (what.startswith("Same") and v == b):
+            continue
+        c = cell(rows, v, thr)
         x, y = ratio(c, nb), ratio(c, hl)
-        out.append(f"**Headline ({key}).** Best C++ variant: {LABEL[b]} (ef {c['ef']}, recall {c['recall']:.3f}). "
+        out.append(f"**Headline ({key}).** {what}: {LABEL[v]} (ef {c['ef']}, recall {c['recall']:.3f}). "
                    f"X = {x[1]:.2f}x Numba f32 [{x[2]:.2f}-{x[3]:.2f}] per rep (ratio of medians {x[0]:.2f}x; Numba f32 at ef {nb['ef']}). "
                    f"Y = {100 * (1 - y[1]):+.0f}% vs hnswlib [{100 * (1 - y[3]):+.0f} to {100 * (1 - y[2]):+.0f}] per rep "
                    f"(ratio of medians {100 * (1 - y[0]):+.0f}%; hnswlib at ef {hl['ef']}; positive = C++ slower, negative = C++ faster).\n")
@@ -143,6 +149,15 @@ def checks(res):
             got = [ag[v][ef]["recall"] if ef in ag.get(v, {}) else float("nan") for ef in (16, 32, 64, 128)]
             d = max(abs(g - r) for g, r in zip(got, ref))
             out.append(f"| {LABEL[v]} | {' / '.join(f'{g:.3f}' for g in got)} | {' / '.join(f'{r:.3f}' for r in ref)} | {d:.4f} |")
+        out.append("")
+    if ag:
+        out += ["Baseline speed against the old repo's README (us per query, 1 thread; this run vs reference at load ~8). A ratio near 1.0 means the three baselines "
+                "are not artificially slow here, so the C++ gains are not a product of slow baselines:\n",
+                "| engine | this run (load %s) | reference | this / reference |" % "%d-%d" % (min(r[c] for d in ag.values() for r in d.values() for c in ("load_start", "load_end")), max(r[c] for d in ag.values() for r in d.values() for c in ("load_start", "load_end"))), "|---|---|---|---|"]
+        for v, ref in REF_US.items():
+            got = [1e6 / np.median(ag[v][ef]["qps"]) if ef in ag.get(v, {}) else float("nan") for ef in (16, 32, 64, 128)]
+            out.append(f"| {LABEL[v]} | {' / '.join(f'{g:.0f}' for g in got)} | {' / '.join(str(r) for r in ref)} | "
+                       f"{' / '.join(f'{g / r:.2f}' for g, r in zip(got, ref))} |")
         out.append("")
     gl = res.get("glove_query_t1")
     if gl:
@@ -170,13 +185,13 @@ def results_table(res):
     nbq, hlq = cell(q, "numba_f32", 0.95), cell(q, "hnswlib", 0.95)
     nbg = cell(gq, "numba_f32", 0.90)
     nb4 = cell(b4, "numba_f32", 0.95)
-    out = ["| variant | build s (1 core) | AG News ef @0.95 | recall@10 | QPS @0.95, 1 thread, per-query [min-max] | x Numba f32 | vs hnswlib | QPS @0.95, 4 threads, batch [min-max] | x Numba f32 (4 thr) | GloVe QPS @0.90, 1 thread [min-max] | x Numba f32 |",
+    out = ["| variant | build s (1 core) | AG News ef @0.95 | recall@10 | QPS @0.95, 1 thread, per-query [min-max] | x Numba f32 | x hnswlib | QPS @0.95, 4 threads, batch [min-max] | x Numba f32 (4 thr) | GloVe QPS @0.90, 1 thread [min-max] | x Numba f32 |",
            "|---|---:|---:|---:|---|---|---|---|---|---|---|"]
     for v in ORDER:
         c, c4, cg = cell(q, v, 0.95), cell(b4, v, 0.95), cell(gq, v, 0.90)
         out.append(f"| {LABEL[v]} | {c['build_s']:.0f} | " if c else f"| {LABEL[v]} | n/a | ")
         if c:
-            out[-1] += (f"{c['ef']} | {c['recall']:.3f} | {fmt_qps(c)} | {fmt_ratio(ratio(c, nbq))} | {fmt_ratio(ratio(c, hlq), pct=True)} | ")
+            out[-1] += (f"{c['ef']} | {c['recall']:.3f} | {fmt_qps(c)} | {fmt_ratio(ratio(c, nbq))} | {fmt_ratio(ratio(c, hlq))} | ")
         else:
             out[-1] += "- | - | not reached | | | "
         out[-1] += f"{fmt_qps(c4)} | {fmt_ratio(ratio(c4, nb4))} | {fmt_qps(cg)} | {fmt_ratio(ratio(cg, nbg))} |"
