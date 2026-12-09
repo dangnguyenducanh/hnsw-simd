@@ -193,6 +193,8 @@ def main():
     ap.add_argument("--efs", help="comma list, default: the SPEC grid")
     ap.add_argument("--engines", help="comma list of variants (default all); split-process fallback for the RSS cap")
     ap.add_argument("--quick", action="store_true", help="smoke test: ef 16/32/64, 2 reps, first 10k docs, writes to logs/")
+    ap.add_argument("--wait-for", help="after the builds, wait until this file exists before timing anything (lets a 4-thread run build "
+                    "while a 1-thread run is being timed, without the two timings disturbing each other)")
     ap.add_argument("--out")
     a = ap.parse_args()
     if a.mode == "query" and a.threads != 1:
@@ -241,6 +243,8 @@ def main():
     for n in names:  # compile / load the code paths once, so JIT time never lands in a timed pass
         make_runner(n, engine[n], a.mode, a.threads, efs[0])(Qt[:8])
 
+    while a.wait_for and not os.path.exists(a.wait_for):
+        time.sleep(10)
     new = not os.path.exists(out)
     f = open(out, "a", newline="")
     w = csv.DictWriter(f, COLUMNS)
