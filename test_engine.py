@@ -261,6 +261,13 @@ def test_delete_edge_cases():
     assert FlatIndex(4).search([1, 0, 0, 0], filter=lambda p: True) == []  # empty index, callable filter
 
 
+def _same(a, b):
+    """Same ids in the same order; scores equal up to float32 rounding. The planner scores a
+    gathered subset and FlatIndex scores all rows, so OpenBLAS may sum in a different order
+    (differs in the last bit on numpy 2.4 / OpenBLAS 0.3.31; hnsw-simd decision 24)."""
+    return [i for i, _ in a] == [i for i, _ in b] and np.allclose([s for _, s in a], [s for _, s in b], rtol=1e-6, atol=1e-7)
+
+
 def test_filtered_search():
     rng = np.random.default_rng(3)
     data, queries = _clustered(3000, 32, rng), _clustered(100, 32, rng)
@@ -277,10 +284,10 @@ def test_filtered_search():
     assert by_payload == hnsw.search(queries[0], 10, filter=mask)
     hnsw.exact_cost = HNSWIndex.exact_cost
     tiny = mask & (np.arange(3000) < 300)  # ~30 rows: the planner scans them exactly
-    assert all(hnsw.search(q, 10, filter=tiny) == flat.search(q, 10, filter=tiny) for q in queries[:10])
+    assert all(_same(hnsw.search(q, 10, filter=tiny), flat.search(q, 10, filter=tiny)) for q in queries[:10])
     hnsw.delete(np.flatnonzero(tiny)[:5])
     flat.delete(np.flatnonzero(tiny)[:5])
-    assert hnsw.search(queries[0], 10, filter=tiny) == flat.search(queries[0], 10, filter=tiny)
+    assert _same(hnsw.search(queries[0], 10, filter=tiny), flat.search(queries[0], 10, filter=tiny))
     assert hnsw.search(queries[0], 10, filter=np.zeros(3000, bool)) == []
 
 
