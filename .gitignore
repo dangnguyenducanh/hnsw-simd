@@ -1,0 +1,26 @@
+# data and generated artifacts (TEAM_RULES: never commit data, credentials or files > 5 MB)
+data/
+logs/
+build/
+build-*/
+third_party/
+*.parquet
+*.zip
+*.gz
+*.tar
+*.hdf5
+*.h5
+*.npy
+*.npz
+*.bin
+# compiled extension (built by CMake next to hnsw.py)
+*.so
+# secrets
+.env
+.git-credentials
+# python / editor
+__pycache__/
+.ipynb_checkpoints/
+.pytest_cache/
+.ruff_cache/
+.claude/

@@ -1,0 +1,16 @@
+# Python 3.11. Versions in comments are the ones tested on the build host.
+numpy>=2.0          # 2.4.6
+numba>=0.60         # 0.68.1  the baseline engine (hnsw.py)
+pybind11>=2.12      # 3.1.0   headers + CMake config for the C++ module _hnswcpp
+h5py>=3.10          # 3.16.0  reads ann-benchmarks .hdf5 files
+matplotlib>=3.8     # 3.11.2  recall vs QPS plots
+pytest>=8           # 9.2.0
+
+# Baselines, used only by the benchmarks (the engine never imports them)
+hnswlib==0.8.0      # pip builds it from source on your machine
+faiss-cpu==1.16.1
+
+# C++ toolchain (not installed by pip):
+#   g++ >= 13 (C++20), CMake >= 3.24, Ninja
+#   GoogleTest and Google Benchmark: found with find_package, else fetched by CMake (FetchContent)
+#   SimSIMD v6.5.16 headers (repo now named NumKong): fetched by CMake for the kernel benchmark only
