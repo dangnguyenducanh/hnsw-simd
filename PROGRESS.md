@@ -203,6 +203,32 @@ x 4 index kinds plus a 3 GB-capped second GloVe run; neither is needed for the h
 
 **Files:** `ann_benchmark.py`, `summarize.py`, `run_m4.sh`, `results/*.csv`, `results/summary.md`, `results/*.png`, `results/run1_load47-80/*`.
 
+### Step 4 (build agent 4 of 4): README, CV bullet, polish (M5) — 2026-12-10
+
+**State at start.** Steps 1-3 complete (92 tests, all benchmark CSVs, `results/summary.md`, plots), working tree clean, no jobs running.
+
+**Fresh-clone check** (clone of the repo into a scratch directory, `data/agnews_minilm.npz` symlinked, cores 8-11, load about 19): cmake configure + `cmake --build -j4` OK; `ctest` 5/5; `HNSW_BACKEND=numba pytest -q test_engine.py test_cpp.py` 92 passed
+(93 s, Numba compile), `HNSW_BACKEND=cpp` 92 passed; `python ann_benchmark.py --dataset agnews --quick` **failed**: `logs/` is gitignored so a fresh clone has no `logs/` and the quick run could not open its CSV. Fixed in `ann_benchmark.py`
+(`os.makedirs` before the first write); the quick run then completed (10k docs, ef 16/32/64, 2 reps, all eight variants, peak RSS 314 MB). The check is repeated on the final commit, see the end of this entry.
+
+**Data script.** The README needs a way to get the data without the original repo's folder. `get_data.py agnews` = the original `real_benchmark.embeddings()` recipe (MiniLM, normalized); `get_data.py glove` downloads the ann-benchmarks file and asserts its byte size.
+`sentence-transformers 6.3.0` and `datasets 5.2.0` were pip-installed into the quant env (`pip install --dry-run` first: it only adds packages, changes no existing one) and noted in `requirements.txt`. Smoke test `get_data.py agnews --n-docs 2000`
+(CPU, cores 12-15, 40 s): first 2,000 docs and the 500 queries match the file used for all results to max abs difference 2.9e-7 (min cosine 0.9999999), so the recipe regenerates the file. The full 120k embedding (about 15 min) was not re-run.
+
+**An open guess from step 3 was tested and was only half right** (`hnswlib_prefetch_check.py`, `results/hnswlib_prefetch_check.csv`, PERF_LOG "Is prefetch what separates us from hnswlib?"). AG News, ef 28, 9 interleaved reps, bare calls, core 3, load 19: hnswlib 10,670 QPS;
+C++ AVX2 f32 with no prefetch 13,917 (1.33x hnswlib [1.12-1.36]); with hnswlib-style prefetch (mode 1) 15,231 (1.41x); mode 4 20,522 (1.94x [1.88-2.07]). So prefetch explains the 1.41x -> 1.94x step; the first 1.33x is unexplained (hnswlib source not instrumented). The README states this.
+
+**README.md written** (283 lines): results table (from `summary.md`) first, the short version with per-rep ranges, "Where C++ loses" (scalar kernels, hand-written dot not faster than Numba's, FAISS ahead at 4 threads in f32, int8 on GloVe, sub-linear 4-thread scaling, `search_batch` 1 thread no gain), key plot, other protocols and GloVe,
+the filled CV bullet (Y reworded as a ratio, Decision 42), provenance table (every number -> file -> command), ladder table with a "Kept" column (spliced from PERF_LOG), where the time goes, kernel table (spliced from `results/kernels.md`), method with the Section 3.2 math,
+correctness, "What didn't work" (old ctypes attempt 0.68-0.87x, naive port 0.45x, no-change rungs, L2 prefetch, native, THP, batch, the hnswlib guess, not done, the noisy first pass), "too good" checks, generic reproduce steps, data notes and limits, layout, references and credit to the original repo.
+The ladder and kernel tables were copied by script from PERF_LOG.md / results/kernels.md (no hand-typed numbers); all other numbers were copied from `results/summary.md`, PERF_LOG.md or the new CSV and re-derived where the README computes a ratio of medians
+(18,815/16,766 = 1.12 vs FAISS; 55,155/20,644 = 2.67x and 148,293/43,193 = 3.43x four-thread scaling, batch against batch).
+
+**Problems / what to know**
+1. `git_sha` in `results/hnswlib_prefetch_check.csv` is `15e85d4+dirty` (the new script was uncommitted when it ran; no engine change since).
+2. The GoogleTest / Google Benchmark FetchContent fallback in `CMakeLists.txt` was never exercised (both are installed here); the README says so.
+3. The full 120k AG News embedding recipe was verified on 2,000 docs only.
+
 ## Decisions
 
 Made while writing SPEC.md (2026-12-09), in place of asking the owner:
@@ -294,3 +320,10 @@ Made during step 3 (2026-12-10):
 40. **Headline reports two lines**: best C++ variant (AVX2 int8) and the same-precision line (AVX2 f32) against hnswlib/Numba f32, because comparing quantized int8 with f32 engines alone would overstate the gain.
 41. **S1 and S2 not run** (reasons in the step 3 log); the CV bullet's [dataset] stays AG News 120k at recall 0.95.
 42. **Y is negative** (C++ faster than hnswlib), so the bullet's "within [Y]% of hnswlib" must be reworded in step 4 as "[n]x the QPS of hnswlib at equal recall" with the f32 figure first.
+
+Made during step 4 (2026-12-10):
+
+43. **`get_data.py` added** so the README's reproduce steps do not depend on the original repo's folder; AG News recipe verified on 2,000 docs against the file used for the results.
+44. **hnswlib explanation corrected in the README** after a direct test (`hnswlib_prefetch_check.py`): prefetch is not the whole story (no-prefetch C++ is already 1.33x hnswlib). The step-3 text in this file ("likely cause ... prefetches one cache line per neighbor, takes a per-node mutex") stays as written (append-only); this decision supersedes it.
+45. **CV bullet filled in both precisions** (1.7x f32 / 3.2x int8 vs Numba; 1.7x f32 / 3.3x int8 vs hnswlib), float32 first, dataset AG News 120k x 384, single thread; Y reworded as a ratio (follows Decision 42).
+46. **Four-thread scaling in the README is quoted batch against batch** (2.67x f32, 3.43x int8), not against the per-query rate, because the per-query comparison mixes in the batch-call effect.

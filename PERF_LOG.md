@@ -253,3 +253,20 @@ stays close to the 1-thread ratio. The M4 benchmark repeats this on both dataset
   so O2 could win at most ~10%, below the 10% noise floor above, and it breaks the exact comparison with Numba. f32 reads 15 GB/s in the final
   configuration, and O1 would save one dependent miss per expansion (the link list is already prefetched by mode 4).
 - The wrapper (~11 us of 64 us per f32 query via `search()`) was not reduced: `search_batch` is the documented way around it.
+
+## Is prefetch what separates us from hnswlib? (step 4)
+
+Command: `taskset -c 3 python hnswlib_prefetch_check.py` -> `results/hnswlib_prefetch_check.csv`. AG News, f32 index, ef 28 (recall about 0.95), 500 queries, 9 interleaved reps,
+load 19.0 -> 18.8. Bare calls for ours (`Graph.search`), `knn_query` for hnswlib, so neither pays the Python wrapper of `HNSWIndex.search`.
+
+| engine | recall@10 | QPS median [min-max] | x hnswlib (per rep) |
+|---|---|---|---|
+| hnswlib 0.8.0 | 0.9504 | 10,670 [9,759-10,968] | 1.00x |
+| C++ AVX2 f32, no prefetch (`simd`) | 0.9506 | 13,917 [11,935-14,527] | 1.33x [1.12-1.36] |
+| C++ AVX2 f32, hnswlib-style prefetch (mode 1) | 0.9506 | 15,231 [13,040-15,571] | 1.41x [1.34-1.45] |
+| C++ AVX2 f32, mode 4 (`best`) | 0.9506 | 20,522 [19,778-21,331] | 1.94x [1.88-2.07] |
+
+Finding. The step-3 guess (hnswlib is slower because it prefetches one line per neighbor and locks per node) is only partly right. Our code with no prefetch at all is already 1.33x hnswlib,
+and hnswlib's prefetch scheme in our code adds a little (1.41x); mode 4 accounts for the step to 1.94x. The first 1.33x comes from something in hnswlib's search loop that is not isolated
+(candidates: per-node locking, visited-list pool, generic priority queue, distance-function indirection; hnswlib's source was not instrumented). 1.94x is above the 1.71x of the results table because
+these are bare calls. Verdict: the README says so under "What didn't work".
