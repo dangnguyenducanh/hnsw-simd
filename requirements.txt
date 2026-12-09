@@ -6,6 +6,8 @@ h5py>=3.10          # 3.16.0  reads ann-benchmarks .hdf5 files
 matplotlib>=3.8     # 3.11.2  recall vs QPS plots
 pytest>=8           # 9.2.0
 
+# Data only (get_data.py agnews, one-off): sentence-transformers>=3 and datasets>=3 (tested with 6.3.0 / 5.2.0)
+
 # Baselines, used only by the benchmarks (the engine never imports them)
 hnswlib==0.8.0      # pip builds it from source on your machine
 faiss-cpu==1.16.1

@@ -211,6 +211,7 @@ def main():
     if a.quick:
         n_q = min(n_q, 200)
     out = a.out or os.path.join("logs" if a.quick else "results", f"{'quick_' if a.quick else ''}{a.dataset}_{a.mode}_t{a.threads}.csv")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)  # logs/ is gitignored: a fresh clone does not have it
     sha = git_sha()
     print(f"cores {sorted(os.sched_getaffinity(0))}  threads {a.threads}  load {os.getloadavg()}  git {sha}", flush=True)
 
