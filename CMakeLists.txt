@@ -80,7 +80,9 @@ endif()
 # --- kernel benchmark ------------------------------------------------------------------------------
 add_executable(bench_kernels cpp/bench_kernels.cpp cpp/bench_simsimd.cpp)
 target_link_libraries(bench_kernels PRIVATE k_scalar k_avx2 k_misc benchmark::benchmark)
-set_source_files_properties(cpp/bench_simsimd.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-mavxvnni;-mavxvnniint8")
+# SimSIMD enables its Sierra (AVX-VNNI) path only if __AVX2_VNNI__ is defined (clang's name); GCC defines
+# __AVXVNNI__ instead, so define it by hand.
+set_source_files_properties(cpp/bench_simsimd.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-mavxvnni;-mavxvnniint8;-D__AVX2_VNNI__=1")
 # NumKong is SimSIMD's new name; v6.5.16 is the last tag that still ships include/simsimd/. Header-only.
 # SOURCE_SUBDIR points at a directory without CMakeLists.txt, so only the download happens.
 FetchContent_Declare(simsimd
