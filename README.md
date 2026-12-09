@@ -212,7 +212,7 @@ C++ beating hnswlib by 1.7x deserved a hunt for a slow baseline.
 - The installed hnswlib was compiled for this CPU: its `.so` contains 224 `ymm` instructions and 59 `vfmadd`.
 - hnswlib is single-threaded (`set_num_threads(1)`), with the same `M`, `ef_construction`, seed and inner-product space on normalized vectors, and the same recall at the same `ef` (0.950 at `ef` 28).
 - Per-call Python overhead does not explain it: in batch mode (one call, no per-query Python) hnswlib is still 0.90x Numba float32, and C++ AVX2 float32 is 1.69x.
-- Peak memory is 1.72 GB (AG News) and 2.98 GB (GloVe, four engines in one process), measured by `/usr/bin/time -v`.
+- Peak memory: 1.72 GB (AG News) and 2.98 GB (GloVe, four engines in one process) by `/usr/bin/time -v` (those logs are in `logs/`, which is not committed); the committed `results/summary.md` has the in-process `getrusage` values, 1,676 MB and 2,913 MB.
 
 ## Reproduce
 
@@ -264,6 +264,7 @@ ids, scores = idx.search_batch(queries, k=10, ef=50, threads=4)     # new: int32
 - AVX-512 is untested, and no AVX-512 code exists, by design.
 - The baselines are the pip builds in this environment: hnswlib 0.8.0 (compiled here from the sdist) and FAISS 1.16.1 `IndexHNSWFlat`, with the same `M`, `ef_construction` and seed as ours. They are used as yardsticks only; the engine never imports them.
 - The int8 numbers use a quantized index; recall is almost the same as float32 at the same `ef` on AG News (0.952 against 0.951) but not identical.
+- The `git_sha` column of the result CSVs reads `f381904+dirty` (`15e85d4+dirty` for the prefetch check): the working tree held only edits to `summarize.py`, `run_m4.sh` and the new check script, no engine or benchmark change.
 - GloVe peak memory (2.98 GB) is close to a 3 GB budget because four engines share one process; `--engines` splits them.
 
 ## Repo layout
