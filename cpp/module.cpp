@@ -89,10 +89,11 @@ void same_len(size_t a, size_t b) {
 }
 
 // Which prefetch mode "best" means, per [kernel namespace: scalar, avx2][int8 index?]. Chosen from the
-// prefetch grid of perf_ladder.py (PERF_LOG.md); changing it changes every benchmark that uses "best".
-constexpr int kBestRung[2][2] = {{hnsw::R_PF1, hnsw::R_PF1}, {hnsw::R_PF1, hnsw::R_PF1}};
+// prefetch grid of perf_ladder.py (PERF_LOG.md, R5): mode 4 won in all four cells (f32/int8 x scalar/avx2) at
+// ef = 32 and 128. Changing it changes every benchmark that uses "best".
+constexpr int kBestRung[2][2] = {{hnsw::R_PF4, hnsw::R_PF4}, {hnsw::R_PF4, hnsw::R_PF4}};
 
-// "naive" | "heaps" | "visited16" | "simd" | "prefetch1".."prefetch4" | "best", optionally "scalar:" or "avx2:"
+// "naive" | "heaps" | "visited16" | "simd" | "prefetch1".."prefetch6" | "best", optionally "scalar:" or "avx2:"
 // in front to pick the kernel namespace (the default is the one the rung is named for; "best" follows
 // set_kernel). Unknown names and rungs that do not exist in that namespace are errors, not fallbacks.
 hnsw::QueryFn resolve(std::string name, bool i8) {
@@ -108,7 +109,7 @@ hnsw::QueryFn resolve(std::string name, bool i8) {
   else if (name == "heaps") rung = hnsw::R_HEAPS, def_isa = 0;
   else if (name == "visited16") rung = hnsw::R_PF0, def_isa = 0;
   else if (name == "simd") rung = hnsw::R_PF0;
-  else if (name.size() == 9 && name.compare(0, 8, "prefetch") == 0 && name[8] >= '1' && name[8] <= '4')
+  else if (name.size() == 9 && name.compare(0, 8, "prefetch") == 0 && name[8] >= '1' && name[8] <= '6')
     rung = hnsw::R_PF0 + (name[8] - '0');
   else if (name == "best") def_isa = std::strcmp(g_kernels->name, "avx2") == 0;
   else throw std::invalid_argument("unknown rung '" + name + "'");

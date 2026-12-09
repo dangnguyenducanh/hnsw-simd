@@ -51,9 +51,10 @@ void scratch_need_vis64(Scratch&, const GraphView&); // module.cpp
 //   naive   std::priority_queue per query, int64 visited tags, no prefetch      (scalar namespace only)
 //   heaps   + fixed, reused heaps (still int64 tags)                            (scalar namespace only)
 //   pf0     + uint16 visited tags            (scalar: "visited16", avx2: "simd")
-//   pf1..4  + prefetch: 1 = next neighbor's first line (hnswlib), 2 = next neighbor's whole vector,
-//           3 = every unvisited neighbor up front, 4 = 3 + the next candidate's link list
-enum Rung { R_NAIVE = 0, R_HEAPS = 1, R_PF0 = 2, R_PF1 = 3, R_PF2 = 4, R_PF3 = 5, R_PF4 = 6, R_COUNT = 7 };
+//   pf1..6  + prefetch: 1 = next neighbor's first line (hnswlib), 2 = next neighbor's whole vector,
+//           3 = every unvisited neighbor up front, 4 = 3 + the next candidate's link list,
+//           5, 6 = 3 and 4 with the row prefetched into L2 (_MM_HINT_T1) instead of L1
+enum Rung { R_NAIVE = 0, R_HEAPS = 1, R_PF0 = 2, R_PF1 = 3, R_PF2 = 4, R_PF3 = 5, R_PF4 = 6, R_PF5 = 7, R_PF6 = 8, R_COUNT = 9 };
 
 // One query: descent + layer-0 search. Writes up to k results, best first, returns how many.
 using QueryFn = int (*)(const GraphView&, Scratch&, const float* q, int k, int ef, int32_t* ids, float* scores);

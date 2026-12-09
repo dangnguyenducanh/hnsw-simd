@@ -58,7 +58,7 @@ from hnsw import HNSWIndex  # noqa: E402
 
 HAS_AVX2 = _hnswcpp.cpu_info()["avx2"] and _hnswcpp.cpu_info()["fma"]
 KERNELS = ["scalar"] + (["avx2"] if HAS_AVX2 else [])
-RUNGS = ["naive", "heaps", "visited16", "simd", "prefetch1", "prefetch2", "prefetch3", "prefetch4", "best"]
+RUNGS = ["naive", "heaps", "visited16", "simd", "prefetch1", "prefetch2", "prefetch3", "prefetch4", "prefetch5", "prefetch6", "best"]
 
 
 def exact_data(n, rng, dim=32):

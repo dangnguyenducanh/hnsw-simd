@@ -93,13 +93,18 @@ inline float score(const GraphView& g, int32_t x, const float* q) {
   }
 }
 
-inline void pf_line(const void* p) { _mm_prefetch(static_cast<const char*>(p), _MM_HINT_T0); }
+// HINT = _MM_HINT_T0 (3): load into L1. _MM_HINT_T1 (2): load into L2 only. A prefetch into L1 holds one of the
+// core's ~16 line-fill buffers until the data arrives, which caps how many lines can be in flight; one into L2
+// is tracked by the larger L2 queue (modes 5 and 6 test whether that matters).
+template <int HINT = _MM_HINT_T0>
+inline void pf_line(const void* p) { _mm_prefetch(static_cast<const char*>(p), static_cast<_mm_hint>(HINT)); }
 
 // Every 64-byte line the byte range touches (a row need not start on a line boundary).
+template <int HINT = _MM_HINT_T0>
 inline void pf_range(const void* p, size_t bytes) {
   uintptr_t a = reinterpret_cast<uintptr_t>(p) & ~uintptr_t{63};
   const uintptr_t e = (reinterpret_cast<uintptr_t>(p) + bytes - 1) & ~uintptr_t{63};
-  for (; a <= e; a += 64) pf_line(reinterpret_cast<const void*>(a));
+  for (; a <= e; a += 64) pf_line<HINT>(reinterpret_cast<const void*>(a));
 }
 
 // --- descent on layers L..1 ----------------------------------------------------------------------------
@@ -184,7 +189,7 @@ int query_fast(const GraphView& g, Scratch& S, const float* q, int k, int ef, in
     if (found.n >= ef && c.s < found.a[0].s) break;  // Alg. 2 lines 6-8
     const int32_t* nb = g.l0 + static_cast<int64_t>(c.id) * g.M0;
     const int cnt = g.c0[c.id];
-    if constexpr (PF == 4) {
+    if constexpr (PF == 4 || PF == 6) {
       // The next node to expand is almost always the new top of the candidate heap: start loading its link
       // list (and count) now, while this node's neighbors are being scored.
       if (cand.n > 0) {
@@ -195,13 +200,14 @@ int query_fast(const GraphView& g, Scratch& S, const float* q, int k, int ef, in
     if constexpr (PF >= 3) {
       // Mark every unvisited neighbor and request its whole row, then score them: up to M0 loads in flight
       // instead of one at a time. The visited array (2 bytes per node) is small enough to stay in L2.
+      constexpr int HINT = PF >= 5 ? _MM_HINT_T1 : _MM_HINT_T0;
       int m = 0;
       for (int i = 0; i < cnt; ++i) {
         const int32_t x = nb[i];
         if (vis[x] == tag) continue;
         vis[x] = tag;
         S.todo[m++] = x;
-        pf_range(row<T>(g, x), row_bytes);
+        pf_range<HINT>(row<T>(g, x), row_bytes);
       }
       for (int j = 0; j < m; ++j) consider(S.todo[j]);
     } else {
@@ -300,6 +306,8 @@ QueryFn pick(int rung) {
     case hnsw::R_PF2: return &query_fast<T, uint16_t, 2>;
     case hnsw::R_PF3: return &query_fast<T, uint16_t, 3>;
     case hnsw::R_PF4: return &query_fast<T, uint16_t, 4>;
+    case hnsw::R_PF5: return &query_fast<T, uint16_t, 5>;
+    case hnsw::R_PF6: return &query_fast<T, uint16_t, 6>;
     default: return nullptr;
   }
 }
