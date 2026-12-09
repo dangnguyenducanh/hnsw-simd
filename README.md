@@ -2,7 +2,7 @@
 
 A C++ search path with AVX2 kernels for an HNSW vector index written from scratch in Python and Numba. The C++ runs behind pybind11. It reads the same graph arrays as the Numba code, so any speed difference comes from the search code and nothing else.
 
-The Python engine is [vector_search-from-scratch](https://github.com/dangnguyenducanh/vector_search-from-scratch) (the owner's earlier repo). `search.py` and `hnsw.py` here start as copies of its commit `50bb1b1`; `hnsw.py` gained a backend switch and `search_batch` (68 lines added, 2 removed, listed in `PROGRESS.md`). Build, delete repair and filtered search are still the original Numba code.
+The Python engine is [vector_search-from-scratch](https://github.com/dangnguyenducanh/vector_search-from-scratch) (my earlier repo). `search.py` and `hnsw.py` here start as copies of its commit `50bb1b1`; `hnsw.py` gained a backend switch and `search_batch` (68 lines added, 2 removed, listed in `PROGRESS.md`). Build, delete repair and filtered search are still the original Numba code.
 
 ## Results
 
@@ -59,7 +59,7 @@ GloVe-100 (1,183,514 vectors, 100 dimensions) tops out near recall 0.91 at `M=16
 
 ### Target CV bullet
 
-The placeholders are filled only from `results/summary.md`. The owner's template said "within [Y]% of hnswlib". The measurement says C++ is faster than hnswlib, not slower, so Y is negative and the clause is reworded as a ratio:
+The placeholders are filled only from `results/summary.md`. My CV template said "within [Y]% of hnswlib". The measurement says C++ is faster than hnswlib, not slower, so Y is negative and the clause is reworded as a ratio:
 
 > Ported the search hot path of my from-scratch HNSW engine to C++ (pybind11) with AVX2 float32/int8 distance kernels and neighbor prefetching: 1.7x (float32) and 3.2x (int8) the Numba version's queries/s at recall@10 = 0.95 on AG News (120k x 384), single thread; 1.7x (float32) and 3.3x (int8) the QPS of hnswlib at equal recall.
 
@@ -165,7 +165,7 @@ ns per call (CPU time of the pinned thread, median of 7), from `python kernel_be
 
 **C++ design, one line each.**
 - Same graph arrays for both backends (zero-copy `Graph` view through pybind11, rebuilt after `add`/`delete`/`load`).
-- Dispatch once per query, not per distance; the AVX2 and scalar code live in separate translation units and namespaces, and a `ctest` test disassembles the scalar object and fails on any `ymm`/`zmm` register. A portable `-march=x86-64-v2` build plus runtime `__builtin_cpu_supports("avx2")`; the owner's suggested `-O3 -march=native` build is a CMake option and was measured as no faster (0.96x / 1.04x).
+- Dispatch once per query, not per distance; the AVX2 and scalar code live in separate translation units and namespaces, and a `ctest` test disassembles the scalar object and fails on any `ymm`/`zmm` register. A portable `-march=x86-64-v2` build plus runtime `__builtin_cpu_supports("avx2")`; the `-O3 -march=native` build is a CMake option (`-DHNSW_NATIVE=ON`) and was measured as no faster (0.96x / 1.04x).
 - No `-ffast-math`: the summation order of each kernel is written out.
 - Visited set: uint16 generation tags per thread, `memset` only when the tag wraps (every 65,535 queries). Result heap: a fixed array of `ef + 1`. Candidate heap: `n + 1` slots, a node enters at most once because it is marked visited first.
 - `search_batch` releases the GIL; threads take 16 queries at a time from an atomic counter; each thread owns its scratch space.
@@ -201,7 +201,7 @@ Real attempts and their numbers.
 | C++ AVX2 f32, hnswlib-style prefetch (mode 1) | 0.9506 | 15,231 [13,040-15,571] | 1.41x [1.34-1.45] |
 | C++ AVX2 f32, mode 4 (ours) | 0.9506 | 20,522 [19,778-21,331] | 1.94x [1.88-2.07] |
 
-  Our code is already 1.33x hnswlib with no prefetch at all, so prefetch explains only the step from 1.41x to 1.94x. The first 1.33x is something else in hnswlib's search loop that I have not isolated (its per-node locking, its visited-list pool, its generic heap and distance-function indirection are candidates; I did not read or instrument hnswlib's source for this). The 1.94x here is higher than the 1.71x in the results table because these are bare calls without the Python wrapper of `HNSWIndex.search()`.
+Our code is already 1.33x hnswlib with no prefetch at all, so prefetch explains only the step from 1.41x to 1.94x. The first 1.33x is something else in hnswlib's search loop that I have not isolated (its per-node locking, its visited-list pool, its generic heap and distance-function indirection are candidates; I did not read or instrument hnswlib's source for this). The 1.94x here is higher than the 1.71x in the results table because these are bare calls without the Python wrapper of `HNSWIndex.search()`.
 - **Not done.** O1 (links and vector in one contiguous node record) and O2 (int8 x int8 search with a quantized query): at the final configuration an int8 query costs about 50 ns per distance of which at most 5-10 ns is arithmetic, so O2 could win at most about 10%, below the noise floor, and it breaks the exact comparison with Numba. **SIFT-1M** (needs an L2 metric in the build path of both backends) and **GloVe at `M=32`, `ef_construction=200`** (needs another 25-minute single-core build per index kind and a second 3 GB-capped run) were stretch goals and were not run.
 - **The first AG News pass was unusable for ratios.** It ran at load 39-80 and the per-repetition spread was 2-4x (Numba float32 at 4 threads was only 1.14x its 1-thread rate). I reran the three AG News files at load about 20. The point estimates agreed (3.25x against 3.18x; 1.71x against 1.67x); only the spreads tightened. The first pass is kept in `results/run1_load47-80/`.
 
