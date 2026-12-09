@@ -21,7 +21,7 @@ from profile_search import K, exact_topk, load_agnews, recall
 
 EFS = (16, 32, 64, 128)
 RUNGS = [("scalar", r) for r in ("naive", "heaps", "visited16", "prefetch1", "prefetch2", "prefetch3", "prefetch4", "prefetch5", "prefetch6", "best")] \
-      + [("avx2", r) for r in ("simd", "prefetch1", "prefetch2", "prefetch3", "prefetch4", "prefetch5", "prefetch6", "best")]
+      + [("avx2", r) for r in ("simd", "prefetch4_vis64", "prefetch1", "prefetch2", "prefetch3", "prefetch4", "prefetch5", "prefetch6", "best")]
 
 
 def main():

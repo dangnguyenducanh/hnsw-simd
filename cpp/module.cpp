@@ -111,6 +111,7 @@ hnsw::QueryFn resolve(std::string name, bool i8) {
   else if (name == "simd") rung = hnsw::R_PF0;
   else if (name.size() == 9 && name.compare(0, 8, "prefetch") == 0 && name[8] >= '1' && name[8] <= '6')
     rung = hnsw::R_PF0 + (name[8] - '0');
+  else if (name == "prefetch4_vis64") rung = hnsw::R_PF4_V64;
   else if (name == "best") def_isa = std::strcmp(g_kernels->name, "avx2") == 0;
   else throw std::invalid_argument("unknown rung '" + name + "'");
   if (isa < 0) isa = def_isa;

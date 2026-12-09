@@ -306,6 +306,7 @@ QueryFn pick(int rung) {
     case hnsw::R_PF2: return &query_fast<T, uint16_t, 2>;
     case hnsw::R_PF3: return &query_fast<T, uint16_t, 3>;
     case hnsw::R_PF4: return &query_fast<T, uint16_t, 4>;
+    case hnsw::R_PF4_V64: return &query_fast<T, int64_t, 4>;
     case hnsw::R_PF5: return &query_fast<T, uint16_t, 5>;
     case hnsw::R_PF6: return &query_fast<T, uint16_t, 6>;
     default: return nullptr;

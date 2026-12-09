@@ -114,6 +114,7 @@ def per_query_variants(idx, graph, Qn, ef, tag_box, label, scalar_grid=True):
     add(f"{ix}:R4_simd", cpp("avx2:simd"), "R4", "+ AVX2 kernel", r3)
     for p in (1, 2, 3, 4, 5, 6):
         add(f"{ix}:R5_prefetch{p}", cpp(f"avx2:prefetch{p}"), "R5", f"+ prefetch mode {p} (AVX2 kernel)", f"{ix}:R4_simd")
+    add(f"{ix}:A_pf4_int64_tags", cpp("avx2:prefetch4_vis64"), "A", "ablation: prefetch mode 4 with int64 visited tags again", f"{ix}:R5_prefetch4")
     add(f"{ix}:R5_best_avx2", cpp("avx2:best"), "R5", "AVX2 kernel, the prefetch mode chosen as 'best'", f"{ix}:R4_simd")
     if scalar_grid:
         for p in (1, 2, 3, 4, 5, 6):
@@ -127,6 +128,7 @@ def main():
     ap.add_argument("--phase", choices=("single", "t4"), default="single")
     ap.add_argument("--reps", type=int, default=9)
     ap.add_argument("--efs", default="32,128")
+    ap.add_argument("--tile", type=int, default=8, help="t4 phase: repeat the 500 queries this many times per call, so a call lasts long enough for 4 threads to matter")
     ap.add_argument("--n-docs", type=int, default=0, help="smoke test on the first n docs")
     ap.add_argument("--out", default="results/ladder_agnews.csv")
     ap.add_argument("--native-dir")
@@ -221,6 +223,8 @@ def main():
                 finish(times, l0, l1, meta, {})
     else:  # t4: R8, batch mode on four cores (the process itself is pinned to cores 4-7 by taskset)
         import numba
+        queries = np.tile(queries, (a.tile, 1))
+        nq = len(queries)
         for ef in efs:
             variants, meta = [], {}
             for label, idx in (("f32", idx32), ("int8", idx8)):
