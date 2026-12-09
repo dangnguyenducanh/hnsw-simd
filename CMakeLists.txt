@@ -11,6 +11,10 @@ endif()
 
 option(HNSW_NATIVE "compile everything with -march=native (the owner's prompt); default is portable x86-64-v2 + runtime dispatch" OFF)
 option(HNSW_SANITIZE "ASan + UBSan, -O1" OFF)
+# A second build (HNSW_NATIVE=ON in another build directory) is given another module name and directory, so it can be
+# imported next to the portable one and timed in the same process.
+set(HNSW_MODULE_NAME _hnswcpp CACHE STRING "name of the Python extension module")
+set(HNSW_MODULE_DIR ${CMAKE_SOURCE_DIR} CACHE PATH "where the extension module is written")
 
 # Portable baseline: no AVX in anything but the two AVX2 translation units. Release adds -O3 by itself,
 # but spell it out so it does not depend on the build type.
@@ -53,14 +57,19 @@ add_library(k_avx2 OBJECT cpp/kernels_avx2.cpp)
 target_compile_options(k_avx2 PRIVATE -mavx2 -mfma)
 add_library(k_misc OBJECT cpp/cpu.cpp cpp/kernels_vnni.cpp)         # cpu.cpp: baseline; vnni: AVX2 + VNNI-INT8
 set_source_files_properties(cpp/kernels_vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mavxvnniint8")
-foreach(t k_scalar k_avx2 k_misc)
+# the search (search_impl.h) is instantiated once per ISA, each in its own translation unit and namespace
+add_library(s_scalar OBJECT cpp/search_scalar.cpp)
+add_library(s_avx2 OBJECT cpp/search_avx2.cpp)
+target_compile_options(s_avx2 PRIVATE -mavx2 -mfma)
+foreach(t k_scalar k_avx2 k_misc s_scalar s_avx2)
   target_include_directories(${t} PUBLIC cpp)
 endforeach()
 
 # --- the Python module, written next to hnsw.py so `import _hnswcpp` works from the repo root -------
-pybind11_add_module(_hnswcpp cpp/module.cpp)
-target_link_libraries(_hnswcpp PRIVATE k_scalar k_avx2 k_misc)
-set_target_properties(_hnswcpp PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR})
+pybind11_add_module(${HNSW_MODULE_NAME} cpp/module.cpp)
+target_compile_definitions(${HNSW_MODULE_NAME} PRIVATE HNSW_MODULE_NAME=${HNSW_MODULE_NAME})
+target_link_libraries(${HNSW_MODULE_NAME} PRIVATE k_scalar k_avx2 k_misc s_scalar s_avx2)
+set_target_properties(${HNSW_MODULE_NAME} PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${HNSW_MODULE_DIR})
 
 # --- tests -----------------------------------------------------------------------------------------
 enable_testing()
@@ -75,6 +84,8 @@ find_program(OBJDUMP NAMES ${OBJDUMP_NAME} objdump)
 if(OBJDUMP AND NOT HNSW_NATIVE)  # with -march=native the scalar TU may legally use ymm
   add_test(NAME isa_scalar_has_no_ymm COMMAND ${CMAKE_SOURCE_DIR}/cpp/check_isa.sh ${OBJDUMP} $<TARGET_OBJECTS:k_scalar> none)
   add_test(NAME isa_avx2_has_ymm COMMAND ${CMAKE_SOURCE_DIR}/cpp/check_isa.sh ${OBJDUMP} $<TARGET_OBJECTS:k_avx2> some)
+  add_test(NAME isa_scalar_search_has_no_ymm COMMAND ${CMAKE_SOURCE_DIR}/cpp/check_isa.sh ${OBJDUMP} $<TARGET_OBJECTS:s_scalar> none)
+  add_test(NAME isa_avx2_search_has_ymm COMMAND ${CMAKE_SOURCE_DIR}/cpp/check_isa.sh ${OBJDUMP} $<TARGET_OBJECTS:s_avx2> some)
 endif()
 
 # --- kernel benchmark ------------------------------------------------------------------------------

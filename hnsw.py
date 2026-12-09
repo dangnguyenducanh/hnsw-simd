@@ -12,7 +12,12 @@ import numba
 import numpy as np
 from numba import njit, prange
 
-from search import _Store, topk
+from search import _Store, normalize, topk
+
+try:  # the C++ query path (cpp/, built with CMake next to this file); without it the Numba path serves everything
+    import _hnswcpp
+except ImportError:
+    _hnswcpp = None
 
 # reassoc lets LLVM vectorize the dot-product loop; no inf/nan assumptions
 JIT = dict(cache=True, nogil=True, fastmath={"reassoc", "contract"})
@@ -277,6 +282,18 @@ def _query(V, g, levels, visited, tag, entry, q, k, ef, allow):
     return ids[:k], scores[:k]
 
 
+@njit(parallel=True, **JIT)
+def _query_batch(V, g, levels, visited, tag, entry, Q, k, ef, T, ids, scores):
+    """The Numba twin of Graph.search_batch: T threads, thread t takes queries t, t+T, ... and uses its own
+    visited row. Every query gets its own tag (tag + 1 + i), larger than anything stored before."""
+    allow = np.zeros(0, np.bool_)
+    for t in prange(T):
+        for i in range(t, Q.shape[0], T):
+            r_ids, r_scores = _query(V, g, levels, visited[t], tag + 1 + i, entry, Q[i], k, ef, allow)
+            ids[i, : len(r_ids)] = r_ids
+            scores[i, : len(r_ids)] = r_scores
+
+
 @njit(**JIT)
 def _component(g, dead, entry, n):
     """(reach, back): layer-0 nodes the entry can reach, and nodes that can walk back to it."""
@@ -445,10 +462,19 @@ class HNSWIndex(_Store):
     exact_cost = 10
     batch = 0.001
 
-    def __init__(self, dim, M=16, ef_construction=100, seed=0, int8=False):
+    def __init__(self, dim, M=16, ef_construction=100, seed=0, int8=False, backend=None):
         dim, M, ef_construction = int(dim), int(M), int(ef_construction)  # numpy ints break save()
         if M < 2 or ef_construction < 1:
             raise ValueError("need M >= 2 and ef_construction >= 1")
+        # backend of unfiltered search: "numba" or "cpp". Default: env HNSW_BACKEND, else cpp if it is built.
+        # Not saved in files. Build, delete and filtered search always run in Numba.
+        backend = backend or os.environ.get("HNSW_BACKEND") or ("cpp" if _hnswcpp else "numba")
+        if backend not in ("numba", "cpp"):
+            raise ValueError("backend must be 'numba' or 'cpp'")
+        if backend == "cpp" and _hnswcpp is None:
+            raise ImportError("backend='cpp' needs the _hnswcpp module: build it with CMake (see README)")
+        self.backend = backend
+        self._graph, self._graph_key = None, None
         super().__init__(dim, int8)
         self.M, self.M0 = M, 2 * M  # layer 0 is denser, as in the paper
         self.ef_construction = ef_construction
@@ -527,10 +553,50 @@ class HNSWIndex(_Store):
             ids = np.flatnonzero(allow)
             if len(ids) * len(ids) < self.exact_cost * max(ef, k) * len(self):
                 return [(int(ids[i]), s) for i, s in topk(self._scores(ids, q), k)]
+        if self.backend == "cpp" and not allow.shape[0]:
+            ids, scores = self._cpp_graph().search(q, k, ef)
+            return list(zip(ids.tolist(), scores.tolist()))
         self._tag += 1
         ids, scores = _query(self._V(), self._g(), self.levels, self._visited[0], self._tag,
                              self.entry, q, k, ef, allow)
         return list(zip(ids.tolist(), scores.tolist()))
+
+    def search_batch(self, queries, k=10, ef=50, threads=1):
+        """Top-k for many queries at once: (ids int32 [n, k], scores float32 [n, k]), best first, rows padded
+        with -1 / -inf when fewer than k live results exist. Unfiltered. Uses `threads` threads on either
+        backend, and gives the same answers as search() called once per query."""
+        Q = normalize(np.atleast_2d(queries))
+        if Q.ndim != 2 or Q.shape[1] != self.dim:
+            raise ValueError(f"expected queries of dim {self.dim}, got shape {Q.shape}")
+        threads = int(threads)
+        if threads < 1:
+            raise ValueError("threads must be >= 1")
+        ids = np.full((len(Q), max(k, 0)), -1, np.int32)
+        scores = np.full((len(Q), max(k, 0)), -np.inf, np.float32)
+        if self.entry < 0 or k <= 0 or not len(Q):
+            return ids, scores
+        if self.backend == "cpp":
+            return self._cpp_graph().search_batch(Q, k, ef, threads)
+        prev = numba.get_num_threads()
+        numba.set_num_threads(min(threads, numba.config.NUMBA_NUM_THREADS))  # raises nothing, caps at the pool size
+        try:
+            if len(self._visited) < threads:
+                self._visited = np.zeros((threads, len(self.vecs)), np.int64)
+            _query_batch(self._V(), self._g(), self.levels, self._visited, self._tag, self.entry, Q, k,
+                         max(ef, k), threads, ids, scores)
+        finally:
+            numba.set_num_threads(prev)
+        self._tag += len(Q) + 1
+        return ids, scores
+
+    def _cpp_graph(self):
+        """The C++ view of this index, rebuilt whenever an array it points into was replaced (add() grows them
+        with np.pad) or the entry point moved. Cheap check: object identities."""
+        arrays = (self.vecs, self.scale, self.l0, self.c0, self.up, self.cu, self.slot, self.levels)
+        key = (self.entry,) + tuple(id(a) for a in arrays)
+        if self._graph is None or self._graph_key != key:
+            self._graph, self._graph_key = _hnswcpp.Graph(*arrays, self.entry), key
+        return self._graph
 
     def delete(self, ids):
         """Tombstone ids and repair the graph around them, so search never walks
