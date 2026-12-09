@@ -209,7 +209,7 @@ x 4 index kinds plus a 3 GB-capped second GloVe run; neither is needed for the h
 
 **Fresh-clone check** (clone of the repo into a scratch directory, `data/agnews_minilm.npz` symlinked, cores 8-11, load about 19): cmake configure + `cmake --build -j4` OK; `ctest` 5/5; `HNSW_BACKEND=numba pytest -q test_engine.py test_cpp.py` 92 passed
 (93 s, Numba compile), `HNSW_BACKEND=cpp` 92 passed; `python ann_benchmark.py --dataset agnews --quick` **failed**: `logs/` is gitignored so a fresh clone has no `logs/` and the quick run could not open its CSV. Fixed in `ann_benchmark.py`
-(`os.makedirs` before the first write); the quick run then completed (10k docs, ef 16/32/64, 2 reps, all eight variants, peak RSS 314 MB). The check is repeated on the final commit, see the end of this entry.
+(`os.makedirs` before the first write); the quick run then completed (10k docs, ef 16/32/64, 2 reps, all eight variants, peak RSS 314 MB). Repeated on commit `90f3428` (the README commit; the later commit changes README wording only): configure + build OK, `ctest` 5/5, 92 passed with `HNSW_BACKEND=numba` (92 s) and with `=cpp`, `--quick` run completed and wrote `logs/quick_agnews_query_t1.csv` (peak RSS 314 MB).
 
 **Data script.** The README needs a way to get the data without the original repo's folder. `get_data.py agnews` = the original `real_benchmark.embeddings()` recipe (MiniLM, normalized); `get_data.py glove` downloads the ann-benchmarks file and asserts its byte size.
 `sentence-transformers 6.3.0` and `datasets 5.2.0` were pip-installed into the quant env (`pip install --dry-run` first: it only adds packages, changes no existing one) and noted in `requirements.txt`. Smoke test `get_data.py agnews --n-docs 2000`
