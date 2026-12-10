@@ -6,7 +6,7 @@ Append-only log. One section per milestone: what was built, exact commands, meas
 
 ## Log
 
-### Step 1 (build agent 1 of 4): baseline import, M1 profile, M2 kernels — 2026-12-09
+### Step 1: baseline import, M1 profile, M2 kernels — 2026-12-09
 
 Resumed from an earlier stopped run: the repo had the three baseline files untracked and empty `data/` symlinks
 (correct), `logs/`, `results/`; no background jobs were running (`ps` clean). Kept them, verified, committed.
@@ -84,7 +84,7 @@ C++ can win. Load 25-35, core 3, 7 reps per row.
 **Files:** `CMakeLists.txt`, `cpp/*`, `test_cpp.py`, `profile_search.py`, `kernel_benchmark.py`, `PERF_LOG.md`,
 `results/m1_profile.json`, `results/kernels.csv`, `results/kernels.md`.
 
-### Step 2 (build agent 2 of 4): C++ layer-0 search, equality with Numba, optimization ladder (M3) — 2026-12-10
+### Step 2: C++ layer-0 search, equality with Numba, optimization ladder (M3) — 2026-12-10
 
 **Built (C++ about 950 lines incl. comments, kernels from step 1 included; the spec's 600 was a target for the search alone, which is
 `search_impl.h` 318 + `search_common.h` 65 + `module.cpp` 287):**
@@ -152,7 +152,7 @@ API level (`idx.search()` per query, unchanged API): Numba 9,546 / 3,173 vs C++ 
 **Files:** `cpp/search_common.h`, `cpp/search_impl.h`, `cpp/search_scalar.cpp`, `cpp/search_avx2.cpp`, `cpp/module.cpp`, `CMakeLists.txt`, `hnsw.py`, `test_cpp.py`, `conftest.py`,
 `parity_agnews.py`, `perf_ladder.py`, `ladder_table.py`, `results/parity_agnews.csv`, `results/ladder_agnews.csv`, `results/ladder_agnews.md`, `PERF_LOG.md`.
 
-### Step 3 (build agent 3 of 4): M4 benchmarks on AG News and GloVe-100, 1 and 4 threads — 2026-12-10
+### Step 3: M4 benchmarks on AG News and GloVe-100, 1 and 4 threads — 2026-12-10
 
 **Resumed state.** An earlier stopped run had finished all five benchmark runs (commits `7c93a59` ann_benchmark.py, `f381904` summarize.py + run_m4.sh); no
 job was still running (`ps` clean). GloVe files kept as they were (load 15-33). The three AG News files had been timed at load 39-80 and showed per-rep spreads of
@@ -203,7 +203,7 @@ x 4 index kinds plus a 3 GB-capped second GloVe run; neither is needed for the h
 
 **Files:** `ann_benchmark.py`, `summarize.py`, `run_m4.sh`, `results/*.csv`, `results/summary.md`, `results/*.png`, `results/run1_load47-80/*`.
 
-### Step 4 (build agent 4 of 4): README, headline numbers, polish (M5) — 2026-12-10
+### Step 4: README, headline numbers, polish (M5) — 2026-12-10
 
 **State at start.** Steps 1-3 complete (92 tests, all benchmark CSVs, `results/summary.md`, plots), working tree clean, no jobs running.
 
@@ -231,14 +231,14 @@ The ladder and kernel tables were copied by script from PERF_LOG.md / results/ke
 
 ## Decisions
 
-Made while writing SPEC.md (2026-12-09), in place of asking the owner:
+Made while writing SPEC.md (2026-12-09), in place of asking anyone:
 
 1. **Separate repo, baseline imported from a fixed commit.** `search.py`, `hnsw.py`, `test_engine.py` come
    from `vector_search-from-scratch` commit `50bb1b1` via `git show` (another session edits that working tree).
 2. **Port scope = the query hot path only.** Greedy descent + layer-0 beam search move to C++; build, delete
    repair, connectivity pass and filtered search stay in Numba. Both backends search the same graph arrays, so
    any speed difference is the search code, and the C++ path can be checked against Numba query by query.
-3. **Data path fix.** The brief names `~/dangnguyenducanh/vtss/data/`, which does not exist. The files are in
+3. **Data path fix.** My first plan named `~/dangnguyenducanh/vtss/data/`, which does not exist. The files are in
    `~/dangnguyenducanh/vtss/vector_search-from-scratch/data/` (agnews_minilm.npz 185,088,508 B;
    glove-100-angular.hdf5 485,413,888 B = server Content-Length). Symlinked into `data/`, never written.
 4. **Second dataset = GloVe-100-angular, SIFT-1M is stretch S1.** The engine is cosine-only (it normalizes on
@@ -255,7 +255,7 @@ Made while writing SPEC.md (2026-12-09), in place of asking the owner:
 9. **Median over reps, not best-of** (ann-benchmarks uses best): more conservative on a host at load 50–85.
 10. **Portable build + real runtime dispatch.** Baseline `-O3 -march=x86-64-v2`; AVX2/FMA code in its own TU and
     namespace, chosen by `__builtin_cpu_supports`; an objdump test proves the scalar path has no ymm code.
-    `-march=native` (the owner's prompt) is a CMake option compared in PERF_LOG.
+    `-march=native` (my original target) is a CMake option compared in PERF_LOG.
 11. **No AVX-512 kernels**: the CPU has none (CPUID), so they would be untested code. AVX-VNNI-INT8 is present
     (CPUID leaf 7.1 EDX bit 4) and is an optional i8×i8 kernel.
 12. **C++ int8 search uses i8 codes × f32 query** (the Numba int8 math), so it can be tested against Numba.

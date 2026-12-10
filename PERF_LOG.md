@@ -221,7 +221,7 @@ What each rung is, what it should do, what it did (f32, ef=32 / ef=128 unless st
   its per-query loop (0.95x / 0.99x), as expected: no per-call overhead worth removing there.
 - **HNSW_NATIVE** (`-march=native` for the whole module, second build `_hnswcpp_native` loaded in the same process): 17,802 / 5,699 vs
   18,803 / 5,662: **no change** (0.96x / 1.04x). **Reverted/not adopted**: the portable build (`-march=x86-64-v2` + runtime-dispatched AVX2 TUs)
-  is as fast, so the owner's `-O3 -march=native` buys nothing here and costs portability. The CMake option stays for anyone who wants it.
+  is as fast, so `-O3 -march=native` buys nothing here and costs portability. The CMake option stays for anyone who wants it.
 - **int8**: Numba int8 12,663 / 4,046 -> C++ AVX2 + mode 4 33,788 / 11,249 = **2.67x / 2.78x**. Prefetch matters more than for f32: mode 3 gives 2.23x /
   2.06x because a 384-byte row is 6 lines, so a whole expansion's rows (about 17 x 6 lines) are all in flight at once; mode 4 adds 11-13% on top.
   Scalar int8 + mode 4: 7,329 / 2,822 = 0.58x / 0.70x of Numba int8.

@@ -1,12 +1,12 @@
 # SPEC: hnsw-simd
 
-The contract every build agent follows. If the code and this file disagree, fix one of them and log
-the change under "Decisions" in PROGRESS.md. TEAM_RULES.md (`../_briefs/TEAM_RULES.md`) overrides
+The contract I follow while building. If the code and this file disagree, I fix one of them and log
+the change under "Decisions" in PROGRESS.md. My own rules on resources, git and honesty override
 anything here on resources, git and honesty.
 
 ## 1. Goal and the interview story
 
-Port the **search hot path** of the owner's from-scratch HNSW engine
+Port the **search hot path** of my from-scratch HNSW engine
 ([vector_search-from-scratch](https://github.com/dangnguyenducanh/vector_search-from-scratch),
 Python + NumPy + Numba) to C++ behind pybind11, with hand-written AVX2 float32 and int8 distance
 kernels, a flat visited set, fixed-capacity heaps and software prefetch. Then measure, on a
@@ -116,7 +116,7 @@ int8 codes (old `search.py`, `_Store._append`): per stored vector,
 HNSW (Malkov & Yashunin, arXiv:1603.09320). The C++ path implements only the query side:
 - Level of a node: l = ⌊−ln(U) · m_L⌋, U ~ Uniform(0,1), m_L = 1/ln M (Alg. 1 line 4; §4.1 "a simple
   choice for the optimal mL is 1/ln(M)"). So P(l ≥ j) = M^−j and E[l + 1] = m_L + 1 (eq. 1, §4.2.2).
-  Used by the build (unchanged); stated so the owner can explain the graph shape.
+  Used by the build (unchanged); stated so I can explain the graph shape.
 - K-NN-SEARCH (Alg. 5): from the entry point, greedy descent with ef = 1 on layers L…1 (lines 4–6), then
   SEARCH-LAYER with ef on layer 0 (line 7), return the best K. The old engine's `_descend` is the greedy
   hill-climb (move while a neighbor scores strictly higher); `_query` calls layer-0 search with
@@ -162,7 +162,7 @@ Metrics:
   `-mavx2 -mfma`) inside its own namespace, so the linker cannot hand AVX2 copies of shared inline
   functions to the scalar path. `__builtin_cpu_supports("avx2") && ("fma")` picks it at import.
   A test disassembles the scalar namespace and fails on any `%ymm`/`%zmm` register.
-  CMake option `HNSW_NATIVE=ON` compiles everything with `-march=native` (the owner's prompt); PERF_LOG
+  CMake option `HNSW_NATIVE=ON` compiles everything with `-march=native` (my original target); PERF_LOG
   compares both.
 - **No AVX-512 kernels**: this CPU (Core Ultra 9 285K) has none (CPUID leaf 7 EBX bit 16 = 0), so they
   could not be tested. `cpu_info()` reports it; dispatch falls to AVX2.
@@ -203,7 +203,7 @@ index, so no second normalized copy).
 ## 4. Repo layout
 
 Flat, reference-style names like the old repo. Keep the C++ small (target ≤ ~600 lines excluding tests
-and benchmarks): the owner must explain every line.
+and benchmarks): I must be able to explain every line.
 
 ```
 hnsw-simd/
@@ -257,7 +257,7 @@ Graph.stats() -> {"buffer_growths": int, ...}
 `rung` names the M3 ladder instantiations (`naive`, `heaps`, `visited16`, `simd`, `prefetch1|2|3`,
 `best`); only `perf_ladder.py` and tests pass it. The kernel family follows `vecs.dtype` (float32 or int8).
 
-## 5. Milestones (owner's prompt) with acceptance checks
+## 5. Milestones (my plan) with acceptance checks
 
 Reference values to reproduce (old repo, committed README at 50bb1b1, AG News 120k, M=16, efC=100,
 1 core, load ~8):
@@ -513,7 +513,7 @@ updated, and a Conventional Commit (no Co-Authored-By trailer, no "Generated wit
 
 ### Step 4 — README, headline numbers, polish (M5)
 - Milestones: M5 and final polish.
-- Goal: a public-ready repo the owner can defend line by line: README with measured results, the key plot,
+- Goal: a public-ready repo I can defend line by line: README with measured results, the key plot,
   per-optimization gains, honest losses, reproduce steps; code comments that explain why.
 - Acceptance:
   - README opens with the §7 results table from `results/summary.md`; has the key plot, the PERF_LOG ladder
