@@ -170,7 +170,7 @@ The 4-thread chain builds its indexes while the 1-thread chain is timing but wai
 **Measured (final files, `results/summary.md`).** AG News per-query, 1 thread, load 20-23, 9 reps; QPS at the smallest ef with recall >= 0.95 (ef 28 for everyone except FAISS, ef 24):
 Numba f32 11,723 [10,510-12,086] (0.951); Numba int8 16,974 (1.45x); hnswlib 11,259 (0.96x); FAISS 16,766 (1.41x); C++ scalar f32 8,726 (**0.75x**); C++ AVX2 f32 18,815 [18,081-19,647] (**1.67x** [1.54-1.76] Numba f32, 1.71x hnswlib);
 C++ scalar int8 9,085 (0.78x); **C++ AVX2 int8 36,277 [30,844-38,532] (3.18x [2.63-3.42] Numba f32, recall 0.952)**. Like for like with the Numba twin at the same ef: AVX2 f32 1.67x, AVX2 int8 2.17x [1.82-2.35], scalar f32 0.75x, scalar int8 0.53x.
-Candidate CV numbers (best variant = C++ AVX2 int8, recall 0.952; f32 given next to it because hnswlib and Numba f32 are f32): X = 3.18x vs Numba f32 (f32 vs f32: 1.67x); Y = 3.27x the QPS of hnswlib (f32 vs f32: 1.71x),
+Candidate headline numbers (best variant = C++ AVX2 int8, recall 0.952; f32 given next to it because hnswlib and Numba f32 are f32): X = 3.18x vs Numba f32 (f32 vs f32: 1.67x); Y = 3.27x the QPS of hnswlib (f32 vs f32: 1.71x),
 so "[Y]% within hnswlib" does not apply: C++ is faster, not slower. Batch, 1 thread: AVX2 int8 3.65x [3.48-4.66], AVX2 f32 1.69x; 4-thread batch: AVX2 int8 148,293 QPS (3.77x Numba f32 at 4 threads), AVX2 f32 1.40x [1.00-1.69].
 GloVe at recall 0.90 (load 15-33, 5 reps; ef 448, int8 needs 576): C++ AVX2 f32 2,583 QPS = 2.07x Numba f32 [1.97-2.41] and 1.81x hnswlib; C++ scalar f32 is 1.42x Numba f32 (memory-bound graph, the prefetch and the fixed heaps pay even without SIMD);
 C++ AVX2 int8 1.44x; **Numba int8 is slower than Numba f32 on GloVe (0.83x) and C++ scalar int8 is 0.61x**: with d=100 the int8 row is only 100 B and the int8 search needs ef 576 against 448 for f32 (lower recall per ef). GloVe 4-thread batch: AVX2 f32 1.92x, AVX2 int8 1.59x.
@@ -203,7 +203,7 @@ x 4 index kinds plus a 3 GB-capped second GloVe run; neither is needed for the h
 
 **Files:** `ann_benchmark.py`, `summarize.py`, `run_m4.sh`, `results/*.csv`, `results/summary.md`, `results/*.png`, `results/run1_load47-80/*`.
 
-### Step 4 (build agent 4 of 4): README, CV bullet, polish (M5) — 2026-12-10
+### Step 4 (build agent 4 of 4): README, headline numbers, polish (M5) — 2026-12-10
 
 **State at start.** Steps 1-3 complete (92 tests, all benchmark CSVs, `results/summary.md`, plots), working tree clean, no jobs running.
 
@@ -219,7 +219,7 @@ x 4 index kinds plus a 3 GB-capped second GloVe run; neither is needed for the h
 C++ AVX2 f32 with no prefetch 13,917 (1.33x hnswlib [1.12-1.36]); with hnswlib-style prefetch (mode 1) 15,231 (1.41x); mode 4 20,522 (1.94x [1.88-2.07]). So prefetch explains the 1.41x -> 1.94x step; the first 1.33x is unexplained (hnswlib source not instrumented). The README states this.
 
 **README.md written** (283 lines): results table (from `summary.md`) first, the short version with per-rep ranges, "Where C++ loses" (scalar kernels, hand-written dot not faster than Numba's, FAISS ahead at 4 threads in f32, int8 on GloVe, sub-linear 4-thread scaling, `search_batch` 1 thread no gain), key plot, other protocols and GloVe,
-the filled CV bullet (Y reworded as a ratio, Decision 42), provenance table (every number -> file -> command), ladder table with a "Kept" column (spliced from PERF_LOG), where the time goes, kernel table (spliced from `results/kernels.md`), method with the Section 3.2 math,
+the headline numbers (Y reworded as a ratio, Decision 42), provenance table (every number -> file -> command), ladder table with a "Kept" column (spliced from PERF_LOG), where the time goes, kernel table (spliced from `results/kernels.md`), method with the Section 3.2 math,
 correctness, "What didn't work" (old ctypes attempt 0.68-0.87x, naive port 0.45x, no-change rungs, L2 prefetch, native, THP, batch, the hnswlib guess, not done, the noisy first pass), "too good" checks, generic reproduce steps, data notes and limits, layout, references and credit to the original repo.
 The ladder and kernel tables were copied by script from PERF_LOG.md / results/kernels.md (no hand-typed numbers); all other numbers were copied from `results/summary.md`, PERF_LOG.md or the new CSV and re-derived where the README computes a ratio of medians
 (18,815/16,766 = 1.12 vs FAISS; 55,155/20,644 = 2.67x and 148,293/43,193 = 3.43x four-thread scaling, batch against batch).
@@ -318,12 +318,12 @@ Made during step 3 (2026-12-10):
 
 39. **AG News files rerun at load ~20** (the first pass at load 39-80 had 2-4x per-rep spreads); the first pass is kept in `results/run1_load47-80/` as evidence, GloVe not rerun.
 40. **Headline reports two lines**: best C++ variant (AVX2 int8) and the same-precision line (AVX2 f32) against hnswlib/Numba f32, because comparing quantized int8 with f32 engines alone would overstate the gain.
-41. **S1 and S2 not run** (reasons in the step 3 log); the CV bullet's [dataset] stays AG News 120k at recall 0.95.
-42. **Y is negative** (C++ faster than hnswlib), so the bullet's "within [Y]% of hnswlib" must be reworded in step 4 as "[n]x the QPS of hnswlib at equal recall" with the f32 figure first.
+41. **S1 and S2 not run** (reasons in the step 3 log); the headline [dataset] stays AG News 120k at recall 0.95.
+42. **Y is negative** (C++ faster than hnswlib), so the headline "within [Y]% of hnswlib" must be reworded in step 4 as "[n]x the QPS of hnswlib at equal recall" with the f32 figure first.
 
 Made during step 4 (2026-12-10):
 
 43. **`get_data.py` added** so the README's reproduce steps do not depend on the original repo's folder; AG News recipe verified on 2,000 docs against the file used for the results.
 44. **hnswlib explanation corrected in the README** after a direct test (`hnswlib_prefetch_check.py`): prefetch is not the whole story (no-prefetch C++ is already 1.33x hnswlib). The step-3 text in this file ("likely cause ... prefetches one cache line per neighbor, takes a per-node mutex") stays as written (append-only); this decision supersedes it.
-45. **CV bullet filled in both precisions** (1.7x f32 / 3.2x int8 vs Numba; 1.7x f32 / 3.3x int8 vs hnswlib), float32 first, dataset AG News 120k x 384, single thread; Y reworded as a ratio (follows Decision 42).
+45. **Headline numbers filled in both precisions** (1.7x f32 / 3.2x int8 vs Numba; 1.7x f32 / 3.3x int8 vs hnswlib), float32 first, dataset AG News 120k x 384, single thread; Y reworded as a ratio (follows Decision 42).
 46. **Four-thread scaling in the README is quoted batch against batch** (2.67x f32, 3.43x int8), not against the per-query rate, because the per-query comparison mixes in the batch-call effect.

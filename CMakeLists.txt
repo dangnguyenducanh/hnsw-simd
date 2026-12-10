@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-option(HNSW_NATIVE "compile everything with -march=native (the owner's prompt); default is portable x86-64-v2 + runtime dispatch" OFF)
+option(HNSW_NATIVE "compile everything with -march=native; default is portable x86-64-v2 + runtime dispatch" OFF)
 option(HNSW_SANITIZE "ASan + UBSan, -O1" OFF)
 # A second build (HNSW_NATIVE=ON in another build directory) is given another module name and directory, so it can be
 # imported next to the portable one and timed in the same process.

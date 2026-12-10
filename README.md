@@ -2,9 +2,76 @@
 
 A C++ search path with AVX2 kernels for an HNSW vector index written from scratch in Python and Numba. The C++ runs behind pybind11. It reads the same graph arrays as the Numba code, so any speed difference comes from the search code and nothing else.
 
+## 1. Project Introduction
+
+I built a C++ search path with AVX2 kernels for an HNSW vector index that I had written from scratch in Python and Numba. The C++ runs behind pybind11 and reads the same graph arrays as the Numba code, so any speed difference comes from the search code and nothing else.
+
+The problem: a query on this index is one cache miss after another with almost no overlap, and the arithmetic is only 15% of layer 0 at 120,000 x 384 (see [where the time goes](#where-the-time-goes)). So the question was how much a lower-level search path with SIMD kernels, prefetching and no per-call overhead can recover. I built it to find that out, measuring against my Numba version, hnswlib and FAISS.
+
+Headline result: on AG News at recall@10 near 0.95, one thread, one query per call, C++ with AVX2 float32 is **1.67x** the QPS of the Numba version and **1.71x** that of hnswlib; with int8 vectors it is **3.18x** and **3.27x**. Ranges, protocols and the places where C++ loses are in section 2.
+
 The Python engine is [vector_search-from-scratch](https://github.com/dangnguyenducanh/vector_search-from-scratch) (my earlier repo). `search.py` and `hnsw.py` here start as copies of its commit `50bb1b1`; `hnsw.py` gained a backend switch and `search_batch` (68 lines added, 2 removed, listed in `PROGRESS.md`). Build, delete repair and filtered search are still the original Numba code.
 
-## Results
+## 2. Project Overview, Features and Results
+
+### Features
+
+- The query side of the index (greedy descent and layer-0 beam search) in C++ behind pybind11, as a zero-copy `Graph` view of the same arrays the Numba code uses. `HNSW_BACKEND=numba` forces the Numba search.
+- AVX2 float32 and int8 x float32 distance kernels, scalar kernels for comparison and fallback, runtime CPU detection (`HNSW_KERNEL=scalar` forces the scalar kernels). The int8 x int8 kernels are benchmarked only.
+- Neighbor prefetching (six modes tried, mode 4 is the default) and fixed-size reused heaps with uint16 visited tags.
+- `search_batch`: a multi-threaded batch query that releases the GIL.
+- The original `HNSWIndex` API is unchanged; build, delete repair and filtered search stay the original Numba code.
+- Benchmark, profiling and parity scripts for every number below.
+
+### Architecture
+
+```mermaid
+flowchart LR
+    A["HNSWIndex (hnsw.py)"] -->|"build, add, delete, filtered search"| B["Numba code"]
+    A -->|"search, search_batch"| C{"backend"}
+    C -->|numba| D["Numba search"]
+    C -->|cpp| E["pybind11 Graph view"]
+    E --> F["search_impl.h: descent and layer-0 beam search"]
+    F --> G["AVX2 kernels"]
+    F --> H["scalar kernels"]
+    B --> I[("graph arrays and vectors")]
+    D --> I
+    E --> I
+```
+
+Layout:
+
+- `hnsw.py`, `search.py`: the Numba engine and vector store (originals plus the backend switch, `search_batch`).
+- `cpp/`: `kernels*.h|cpp` (scalar and AVX2 distance kernels, CPU detection), `search_impl.h` (descent and layer-0 beam search, compiled once per instruction set), `module.cpp` (pybind11 `Graph`), `test_kernels.cpp`, `bench_kernels.cpp`.
+- `test_engine.py`, `test_cpp.py`: tests. `CMakeLists.txt`: the build and `ctest` checks.
+- `profile_search.py`, `kernel_benchmark.py`, `perf_ladder.py`, `ann_benchmark.py`, `summarize.py`, `parity_agnews.py`, `hnswlib_prefetch_check.py`, `get_data.py`, `run_m4.sh`: experiments.
+- `results/`: every CSV, JSON and plot quoted here. `SPEC.md`: the contract. `PROGRESS.md`: the log and all decisions. `PERF_LOG.md`: one row per performance fact, with load and spread.
+
+### Method
+
+**Similarity.** Every stored vector and query is L2-normalized once, so cosine similarity is a dot product: `s(x, q) = x . q`, higher is closer (`search.py`, `normalize`).
+
+**int8 codes.** Per stored vector, `sigma_x = max_i |x_i| / 127` and `c_x = rint(x / sigma_x)`, a code vector in [-127, 127]^d with `x ~ sigma_x * c_x`. The int8 score is `s(x, q) = sigma_x * sum_i c_{x,i} * q_i`, with the float32 query. An int8 x int8 variant would quantize the query the same way and accumulate exactly in int32 (at most 384 x 127^2 = 6,193,152).
+
+**HNSW** (Malkov and Yashunin, [arXiv:1603.09320](https://arxiv.org/abs/1603.09320)). Only the query side is in C++.
+- A node's top layer is `floor(-ln(U) * m_L)` with `U` uniform on (0, 1) and `m_L = 1/ln M` (Alg. 1, line 4), so `P(level >= j) = M^-j`. Layer 0 keeps `2M` links per node, the upper layers `M`. Graph memory is about `(2M + m_L * M) * 4` bytes per node (section 4.2.3), 151 bytes at `M=16`. This is build-side and unchanged; it explains the graph shape.
+- K-NN-SEARCH (Alg. 5): from the entry point, greedy descent with `ef = 1` on layers `L` down to 1, then SEARCH-LAYER with `ef` on layer 0, return the best `K`. `_descend` moves while a neighbor scores strictly higher.
+- SEARCH-LAYER (Alg. 2) in similarity terms. A candidate heap `C` (best first) and a result heap `W` (worst on top, size at most `ef`). Pop the best candidate `c`. Stop if `|W| >= ef` and `s(c) < s(worst of W)`. Otherwise, for each unvisited neighbor `e` of `c`: mark it visited; if `|W| < ef` or `s(e) > s(worst of W)`, push `e` into `C` and `W`, and drop the worst of `W` if it grew past `ef`.
+- **Tie order must match Numba**, because the test demands identical ids. Numba's `heapq` orders `(score, id)` tuples, so both heaps order by score and then id; admission uses strict `>`; the stop test uses strict `<`. Five hand mutations of these three rules each made the equality test fail (then were reverted).
+
+**Cost model.** `t_query = t_python + sum over hops of t_hop`, `t_hop ~ degree * (t_visited + t_vector + t_dot) + t_heap`, and `bytes per query ~ n_dist * (d * b + 8) + n_hops * 4 * 2M`, where `b` is 4 (float32) or 1 (int8). At 120k x 384 the vectors are 184 MB (int8: 46 MB) and the L3 is 36 MB, so almost every distance is a DRAM miss: 583 distances at about 150-190 ns is the 94 us measured. The profile tested this model; the arithmetic share came out at 15%.
+
+**C++ design, one line each.**
+- Same graph arrays for both backends (zero-copy `Graph` view through pybind11, rebuilt after `add`/`delete`/`load`).
+- Dispatch once per query, not per distance; the AVX2 and scalar code live in separate translation units and namespaces, and a `ctest` test disassembles the scalar object and fails on any `ymm`/`zmm` register. A portable `-march=x86-64-v2` build plus runtime `__builtin_cpu_supports("avx2")`; the `-O3 -march=native` build is a CMake option (`-DHNSW_NATIVE=ON`) and was measured as no faster (0.96x / 1.04x).
+- No `-ffast-math`: the summation order of each kernel is written out.
+- Visited set: uint16 generation tags per thread, `memset` only when the tag wraps (every 65,535 queries). Result heap: a fixed array of `ef + 1`. Candidate heap: `n + 1` slots, a node enters at most once because it is marked visited first.
+- `search_batch` releases the GIL; threads take 16 queries at a time from an atomic counter; each thread owns its scratch space.
+- No AVX-512 kernels: the CPU has none, so they could not be tested.
+
+**Metrics.** `recall@10 = (1/|Q|) sum_q |R_q & G_q| / 10` against exact top-10 (float64 matmul for AG News; the file's `neighbors` for GloVe). QPS = queries per timed pass / seconds; `QPS@r` = QPS at the smallest grid `ef` with recall >= r, no interpolation. Median over interleaved repetitions, not best-of (ann-benchmarks takes the best), which is more conservative on a busy host.
+
+### Results
 
 AG News, 120,000 documents of 384 dimensions (MiniLM sentence embeddings), 500 queries, `M=16`, `ef_construction=100`, recall@10 against exact search. **One thread, one query per Python call**, through the public `HNSWIndex.search()` for Numba and C++, `knn_query` for hnswlib, `search` for FAISS. Each number is the median of 9 interleaved repetitions with min-max in brackets, on a shared machine at load average 20-23. Ratios are computed per repetition (the engines of one repetition run within a second of each other) and then the median is shown. QPS is read at the smallest `ef` on the grid whose recall@10 is at least 0.95 (`ef` 28 for everything except FAISS, which reaches 0.95 at `ef` 24).
 
@@ -19,7 +86,7 @@ AG News, 120,000 documents of 384 dimensions (MiniLM sentence embeddings), 500 q
 | hnswlib 0.8.0 | 29 | 28 | 0.950 | 11,259 [10,472-11,523] | 0.96x [0.89-1.03] | 1.00x [1.00-1.00] | 33,235 [26,554-38,819] | 0.85x [0.65-1.20] | 1,424 [1,352-1,439] | 1.17x [1.11-1.30] |
 | FAISS 1.16.1 HNSWFlat | 24 | 24 | 0.950 | 16,766 [13,642-17,760] | 1.41x [1.13-1.60] | 1.46x [1.19-1.70] | 63,120 [38,938-67,610] | 1.62x [0.95-2.10] | 1,159 [1,122-1,184] | 0.96x [0.87-1.07] |
 
-Source: this table is the first table of `results/summary.md`, written by `python summarize.py` from the five `results/*_t1.csv` / `*_t4.csv` files. Those come from `bash run_m4.sh A` and `B` (exact commands under [Reproduce](#reproduce)). The build time is one core and is shared by the six variants of ours, which search the same two Numba-built graphs (f32 and int8).
+Source: this table is the first table of `results/summary.md`, written by `python summarize.py` from the five `results/*_t1.csv` / `*_t4.csv` files. Those come from `bash run_m4.sh A` and `B` (exact commands under [Reproduce](#reproduce-the-results)). The build time is one core and is shared by the six variants of ours, which search the same two Numba-built graphs (f32 and int8).
 
 **The short version**
 - C++ with AVX2 float32 is **1.67x** the QPS of the Numba version [1.54-1.76] and **1.71x** that of hnswlib [1.60-1.76] at the same recall (0.951 against 0.950), on AG News at recall 0.95.
@@ -27,9 +94,9 @@ Source: this table is the first table of `results/summary.md`, written by `pytho
 - Against FAISS HNSWFlat, C++ AVX2 float32 is about 1.12x by ratio of medians (18,815 against 16,766 QPS), and FAISS reaches 0.95 at a smaller `ef`. That is inside the noise of one run. At 4 threads FAISS is ahead (see below).
 - Every C++ variant returns the same recall as its Numba twin at every `ef` of every run: the largest difference over 328 cells is 0.0000 (`results/summary.md`, last section).
 
-### Where C++ loses
+#### Where C++ loses
 
-Stated plainly, because the portfolio is about honest numbers.
+Stated plainly.
 - **Without SIMD, C++ loses to Numba.** The scalar float32 C++ search is 0.75x of Numba float32 [0.72-0.83]; scalar int8 is 0.78x of Numba float32 and 0.53x of its own Numba int8 twin. LLVM vectorizes Numba's dot product; the scalar C++ kernel is built not to be vectorized (`no-tree-vectorize`, checked by a disassembly test). The SIMD kernel is what moves C++ past Numba.
 - **A hand-written AVX2 dot product is not faster than Numba's compiled one**: 9.7 ns against 11.0 ns on a 384-float row in L1 (the same within noise), and Numba's was a little faster on cold rows (114 against 147 ns). The gain is not in the arithmetic. It comes from the memory access pattern of the search ([where the time goes](#where-the-time-goes)).
 - **FAISS wins at 4 threads in float32.** Batch mode, 4 threads, recall 0.95: FAISS 63,120 QPS [38,938-67,610] against C++ AVX2 float32 55,155 [39,980-64,338]. The ranges overlap heavily on this host, but the medians favour FAISS. C++ AVX2 int8 (148,293 QPS) is well ahead of both.
@@ -38,13 +105,13 @@ Stated plainly, because the portfolio is about honest numbers.
 - **`search_batch` on one thread is no faster than a tight loop of `Graph.search` calls.** It is faster than `idx.search()` per query (about 11 us of a 64 us query is Python-side normalize and `list(zip(...))`), but pybind11 call overhead was never the problem.
 - Not tried: a fused node layout, int8 x int8 search, SIFT-1M, GloVe at `M=32` (reasons under [What didn't work](#what-didnt-work)).
 
-### Key plot
+#### Key plot
 
 ![recall@10 against QPS, AG News, 1 thread, all eight variants](results/agnews_recall_qps.png)
 
 `results/agnews_recall_qps.png`, made by `python summarize.py` from `results/agnews_query_t1.csv`. Each point is one `ef` of the grid (10 to 256), median over 9 repetitions, log scale, dashed line at recall 0.95. The same plot for GloVe-100 is `results/glove_recall_qps.png`.
 
-### Other protocols and GloVe-100
+#### Other protocols and GloVe-100
 
 All from `results/summary.md`; same `M`, `ef_construction`, one build thread, every variant on the same vectors.
 
@@ -57,17 +124,9 @@ All from `results/summary.md`; same `M`, `ef_construction`, one build thread, ev
 
 GloVe-100 (1,183,514 vectors, 100 dimensions) tops out near recall 0.91 at `M=16`, `ef_construction=100`, so it is quoted at 0.90, never mixed into the 0.95 claim. 5 repetitions, 2,000 queries, load average 15-33. Against hnswlib at recall 0.90, 1 thread: C++ AVX2 float32 is 1.81x [1.73-1.85].
 
-### Target CV bullet
+AG News is the only dataset where this graph reaches recall 0.95 (GloVe-100 tops out near 0.91), so the 0.95 claim is AG News only. Both precisions are reported on purpose: the int8 number comes from a lossy index (recall 0.952, almost the same as float32 at the same `ef`) and is compared with float32 baselines. All ratios are median-of-per-repetition-ratios from `agnews_query_t1.csv` at load 20-23 (1.67x [1.54-1.76], 3.18x [2.63-3.42], 1.71x [1.60-1.76], 3.27x [2.95-3.42]).
 
-The placeholders are filled only from `results/summary.md`. My CV template said "within [Y]% of hnswlib". The measurement says C++ is faster than hnswlib, not slower, so Y is negative and the clause is reworded as a ratio:
-
-> Ported the search hot path of my from-scratch HNSW engine to C++ (pybind11) with AVX2 float32/int8 distance kernels and neighbor prefetching: 1.7x (float32) and 3.2x (int8) the Numba version's queries/s at recall@10 = 0.95 on AG News (120k x 384), single thread; 1.7x (float32) and 3.3x (int8) the QPS of hnswlib at equal recall.
-
-- 1.7x = 1.67x [1.54-1.76]; 3.2x = 3.18x [2.63-3.42]; 1.7x = 1.71x [1.60-1.76]; 3.3x = 3.27x [2.95-3.42]. All median-of-per-repetition-ratios, `agnews_query_t1.csv`, load 20-23.
-- The "[X]" the template asks for is given in both precisions on purpose: the int8 number comes from a lossy index (recall 0.952, almost the same as float32 at the same `ef`) and compares with float32 baselines.
-- Dataset: AG News only. It is the one dataset where this graph reaches 0.95.
-
-### Where each number in this README comes from
+#### Where each number in this README comes from
 
 | numbers | file | made by |
 |---|---|---|
@@ -79,7 +138,7 @@ The placeholders are filled only from `results/summary.md`. My CV template said 
 | hnswlib prefetch check | `results/hnswlib_prefetch_check.csv` | `python hnswlib_prefetch_check.py` |
 | first, noisy AG News pass (kept as evidence) | `results/run1_load47-80/` | same commands at load 47-80 |
 
-## What each optimization gave
+### What each optimization gave
 
 The ladder: every rung is a template instantiation of the same C++ search (`cpp/search_impl.h`), timed interleaved in one process, so a rung is compared with the one before it within a second, not minutes apart. AG News, float32 index, `ef` 32 and 128, 500 queries, 1 thread, 9 repetitions, load 35-42 (a busier moment than the table above, so absolute QPS differs). "x prev" is the median of per-repetition ratios. Anything under about 10% is noise: two copies of the same machine code (`R5.4` and `R5 best`) differed by 1-5% in the median and +-25% in the per-repetition ratio.
 
@@ -117,11 +176,11 @@ What each change was for, and what it did:
 - **int8 vectors** make a row 4x smaller (384 bytes, 6 cache lines). With mode 3 the rows of a whole expansion are in flight together, so prefetch matters more for int8 (2.23x / 2.06x for mode 3 over plain AVX2) than for float32.
 - Net result of the ladder at `ef` 32 / 128, float32: **18,803 / 5,662 QPS = 1.78x / 1.72x Numba** (ratio of medians); int8: **33,788 / 11,249 = 2.67x / 2.78x** the Numba int8 loop.
 
-## Where the time goes
+### Where the time goes
 
 Measured before writing any C++ (`python profile_search.py`, `results/m1_profile.json`; there is no `perf` on this host, so the profiler is manual timers plus operation counters from an instrumented copy of the Numba search, which is asserted to return the same ids). float32, `ef` 32: one `search()` call takes 106 us; 94 us of that is layer-0 beam search for 583 distance evaluations, which is 191 ns per distance. The arithmetic for those evaluations, run on rows that are already in cache, is 14 us (**15% of layer 0**). Replaying the same queries with their vectors in cache is 3-5x faster. The kernel micro-benchmark below shows why: one cold 384-float row costs 147 ns, one warm row 9.7 ns. A query is one cache miss after another with almost no overlap. So the levers are fewer bytes per hop (int8), more loads in flight (prefetch), small hot structures (uint16 tags) and no per-call overhead, not a faster dot product.
 
-## Distance kernels
+### Distance kernels
 
 ns per call (CPU time of the pinned thread, median of 7), from `python kernel_benchmark.py` -> `results/kernels.csv`. "hot" = two rows in L1, calls overlap; "cold" = a random row of a 256 MB array. Every C++ kernel is called through a function pointer (about 1-2 ns), the same for ours and SimSIMD's.
 
@@ -149,31 +208,7 @@ ns per call (CPU time of the pinned thread, median of 7), from `python kernel_be
 - The search itself uses the int8 x float32 kernel (float query, per-row scale), the same arithmetic as the Numba int8 path, so the two can be compared exactly. The int8 x int8 kernels are benchmarked only.
 - NumPy: one `np.dot` on two 384-vectors from Python costs about 231 ns, 24 times our kernel. `X @ q` amortized over rows is 16 ns/row in cache and 75 ns/row streaming.
 
-## Method
-
-**Similarity.** Every stored vector and query is L2-normalized once, so cosine similarity is a dot product: `s(x, q) = x . q`, higher is closer (`search.py`, `normalize`).
-
-**int8 codes.** Per stored vector, `sigma_x = max_i |x_i| / 127` and `c_x = rint(x / sigma_x)`, a code vector in [-127, 127]^d with `x ~ sigma_x * c_x`. The int8 score is `s(x, q) = sigma_x * sum_i c_{x,i} * q_i`, with the float32 query. An int8 x int8 variant would quantize the query the same way and accumulate exactly in int32 (at most 384 x 127^2 = 6,193,152).
-
-**HNSW** (Malkov and Yashunin, [arXiv:1603.09320](https://arxiv.org/abs/1603.09320)). Only the query side is in C++.
-- A node's top layer is `floor(-ln(U) * m_L)` with `U` uniform on (0, 1) and `m_L = 1/ln M` (Alg. 1, line 4), so `P(level >= j) = M^-j`. Layer 0 keeps `2M` links per node, the upper layers `M`. Graph memory is about `(2M + m_L * M) * 4` bytes per node (section 4.2.3), 151 bytes at `M=16`. This is build-side and unchanged; it explains the graph shape.
-- K-NN-SEARCH (Alg. 5): from the entry point, greedy descent with `ef = 1` on layers `L` down to 1, then SEARCH-LAYER with `ef` on layer 0, return the best `K`. `_descend` moves while a neighbor scores strictly higher.
-- SEARCH-LAYER (Alg. 2) in similarity terms. A candidate heap `C` (best first) and a result heap `W` (worst on top, size at most `ef`). Pop the best candidate `c`. Stop if `|W| >= ef` and `s(c) < s(worst of W)`. Otherwise, for each unvisited neighbor `e` of `c`: mark it visited; if `|W| < ef` or `s(e) > s(worst of W)`, push `e` into `C` and `W`, and drop the worst of `W` if it grew past `ef`.
-- **Tie order must match Numba**, because the test demands identical ids. Numba's `heapq` orders `(score, id)` tuples, so both heaps order by score and then id; admission uses strict `>`; the stop test uses strict `<`. Five hand mutations of these three rules each made the equality test fail (then were reverted).
-
-**Cost model.** `t_query = t_python + sum over hops of t_hop`, `t_hop ~ degree * (t_visited + t_vector + t_dot) + t_heap`, and `bytes per query ~ n_dist * (d * b + 8) + n_hops * 4 * 2M`, where `b` is 4 (float32) or 1 (int8). At 120k x 384 the vectors are 184 MB (int8: 46 MB) and the L3 is 36 MB, so almost every distance is a DRAM miss: 583 distances at about 150-190 ns is the 94 us measured. The profile tested this model; the arithmetic share came out at 15%.
-
-**C++ design, one line each.**
-- Same graph arrays for both backends (zero-copy `Graph` view through pybind11, rebuilt after `add`/`delete`/`load`).
-- Dispatch once per query, not per distance; the AVX2 and scalar code live in separate translation units and namespaces, and a `ctest` test disassembles the scalar object and fails on any `ymm`/`zmm` register. A portable `-march=x86-64-v2` build plus runtime `__builtin_cpu_supports("avx2")`; the `-O3 -march=native` build is a CMake option (`-DHNSW_NATIVE=ON`) and was measured as no faster (0.96x / 1.04x).
-- No `-ffast-math`: the summation order of each kernel is written out.
-- Visited set: uint16 generation tags per thread, `memset` only when the tag wraps (every 65,535 queries). Result heap: a fixed array of `ef + 1`. Candidate heap: `n + 1` slots, a node enters at most once because it is marked visited first.
-- `search_batch` releases the GIL; threads take 16 queries at a time from an atomic counter; each thread owns its scratch space.
-- No AVX-512 kernels: the CPU has none, so they could not be tested.
-
-**Metrics.** `recall@10 = (1/|Q|) sum_q |R_q & G_q| / 10` against exact top-10 (float64 matmul for AG News; the file's `neighbors` for GloVe). QPS = queries per timed pass / seconds; `QPS@r` = QPS at the smallest grid `ef` with recall >= r, no interpolation. Median over interleaved repetitions, not best-of (ann-benchmarks takes the best), which is more conservative on a busy host.
-
-## Correctness
+### Correctness
 
 - **Strict equality** on exact-arithmetic data (every dot product is exact in float32 in any order): identical ids, order and scores for float32 and int8 indexes, scalar and AVX2 kernels, `ef` in 1, 10, 50, 200, and for every ladder rung.
 - **On real data** (`results/parity_agnews.csv`, 152 configurations, 500 queries each): the ordered top-10 is identical to Numba's for 100% of queries in every row; largest score difference where ids agree 8.9e-7.
@@ -182,7 +217,23 @@ ns per call (CPU time of the pinned thread, median of 7), from `python kernel_be
 - `ctest` runs the kernel tests (every kernel against a double-precision reference for d = 1..70, 100, 127, 128, 383, 384, 768, 1000) and four disassembly checks.
 - One edit to the original tests: `test_engine.py` compared float scores of two different matmuls with `==`, which fails on this NumPy/OpenBLAS in the last bit. Two assertions use `allclose(rtol=1e-6)`.
 
-## What didn't work
+### Benchmarks and measurements
+
+- **One machine, a shared one**: Intel Core Ultra 9 285K (AVX2 and AVX-VNNI, no AVX-512), other users' jobs at load average 15-33 during the final runs. Timing is pinned to cores, interleaved, repeated and reported with min-max, but absolute QPS will differ on another machine and the C++/Numba ratios should be re-measured there.
+- The baselines are the pip builds in this environment: hnswlib 0.8.0 (compiled here from the sdist) and FAISS 1.16.1 `IndexHNSWFlat`, with the same `M`, `ef_construction` and seed as ours. They are used as yardsticks only; the engine never imports them.
+- The `git_sha` column of the result CSVs reads `f381904+dirty` (`15e85d4+dirty` for the prefetch check): the working tree held only edits to `summarize.py`, `run_m4.sh` and the new check script, no engine or benchmark change.
+- GloVe peak memory (2.98 GB) is close to a 3 GB budget because four engines share one process; `--engines` splits them.
+
+#### Sanity checks on "too good"
+
+C++ beating hnswlib by 1.7x deserved a hunt for a slow baseline.
+- The three baselines reproduce the numbers committed in the original repo's README: microseconds per query at `ef` 16 / 32 / 64 / 128, ours over reference, Numba 1.00 / 1.10 / 1.08 / 1.03, hnswlib 0.98 / 1.06 / 1.03 / 1.05, FAISS 0.99 / 1.07 / 1.02 / 1.06 (that run was at load 8, this one at 20-23). Recall at the same `ef` matches the reference within 0.0004.
+- The installed hnswlib was compiled for this CPU: its `.so` contains 224 `ymm` instructions and 59 `vfmadd`.
+- hnswlib is single-threaded (`set_num_threads(1)`), with the same `M`, `ef_construction`, seed and inner-product space on normalized vectors, and the same recall at the same `ef` (0.950 at `ef` 28).
+- Per-call Python overhead does not explain it: in batch mode (one call, no per-query Python) hnswlib is still 0.90x Numba float32, and C++ AVX2 float32 is 1.69x.
+- Peak memory: 1.72 GB (AG News) and 2.98 GB (GloVe, four engines in one process) by `/usr/bin/time -v` (those logs are in `logs/`, which is not committed); the committed `results/summary.md` has the in-process `getrusage` values, 1,676 MB and 2,913 MB.
+
+### What didn't work
 
 Real attempts and their numbers.
 - **The first C++ port (ctypes, branch `experiment/cpp-backend` of the original repo): 0.68-0.87x of Numba.** 175 / 273 / 461 / 774 us against Numba's 119 / 192 / 340 / 675 us at `ef` 16 / 32 / 64 / 128, same recall. The query is bound by random DRAM reads, not arithmetic, and a straight port changes neither the reads nor the bytes. This repo's R1 (naive port) lands in the same place: 0.45x / 0.51x.
@@ -205,32 +256,54 @@ Our code is already 1.33x hnswlib with no prefetch at all, so prefetch explains 
 - **Not done.** O1 (links and vector in one contiguous node record) and O2 (int8 x int8 search with a quantized query): at the final configuration an int8 query costs about 50 ns per distance of which at most 5-10 ns is arithmetic, so O2 could win at most about 10%, below the noise floor, and it breaks the exact comparison with Numba. **SIFT-1M** (needs an L2 metric in the build path of both backends) and **GloVe at `M=32`, `ef_construction=200`** (needs another 25-minute single-core build per index kind and a second 3 GB-capped run) were stretch goals and were not run.
 - **The first AG News pass was unusable for ratios.** It ran at load 39-80 and the per-repetition spread was 2-4x (Numba float32 at 4 threads was only 1.14x its 1-thread rate). I reran the three AG News files at load about 20. The point estimates agreed (3.25x against 3.18x; 1.71x against 1.67x); only the spreads tightened. The first pass is kept in `results/run1_load47-80/`.
 
-## Sanity checks on "too good"
+## 3. Tech Stack, APIs, and Other Resources
 
-C++ beating hnswlib by 1.7x deserved a hunt for a slow baseline.
-- The three baselines reproduce the numbers committed in the original repo's README: microseconds per query at `ef` 16 / 32 / 64 / 128, ours over reference, Numba 1.00 / 1.10 / 1.08 / 1.03, hnswlib 0.98 / 1.06 / 1.03 / 1.05, FAISS 0.99 / 1.07 / 1.02 / 1.06 (that run was at load 8, this one at 20-23). Recall at the same `ef` matches the reference within 0.0004.
-- The installed hnswlib was compiled for this CPU: its `.so` contains 224 `ymm` instructions and 59 `vfmadd`.
-- hnswlib is single-threaded (`set_num_threads(1)`), with the same `M`, `ef_construction`, seed and inner-product space on normalized vectors, and the same recall at the same `ef` (0.950 at `ef` 28).
-- Per-call Python overhead does not explain it: in batch mode (one call, no per-query Python) hnswlib is still 0.90x Numba float32, and C++ AVX2 float32 is 1.69x.
-- Peak memory: 1.72 GB (AG News) and 2.98 GB (GloVe, four engines in one process) by `/usr/bin/time -v` (those logs are in `logs/`, which is not committed); the committed `results/summary.md` has the in-process `getrusage` values, 1,676 MB and 2,913 MB.
+- **Languages and build**: Python 3.11, C++20 (g++ 13 or newer) with AVX2 intrinsics, CMake 3.24+ and Ninja, pybind11.
+- **Python libraries**: numpy, numba (the baseline engine), pybind11, h5py, matplotlib, pytest; `sentence-transformers` and `datasets` only for `get_data.py`.
+- **Test and benchmark tools**: ctest with GoogleTest and Google Benchmark (used if installed, otherwise CMake downloads them), an ASan + UBSan build, SimSIMD (v6.5.16, now named NumKong) for the kernel comparison.
+- **Baselines**: hnswlib 0.8.0 and FAISS 1.16.1 (`faiss-cpu`), benchmarks only.
+- **External services**: none at run time. `get_data.py` downloads AG News and MiniLM through the Hugging Face libraries, and the GloVe file from ann-benchmarks.
 
-## Reproduce
+### Datasets
+
+- **AG News**: 120,000 training texts and the first 500 test texts of `fancyzhx/ag_news` (Zhang, Zhao, LeCun, 2015; non-commercial research use), embedded with `sentence-transformers/all-MiniLM-L6-v2` (Apache-2.0), L2-normalized. `get_data.py` rebuilds the file; its first 2,000 documents and the 500 queries match the file used here to 3e-7 (checked). Not redistributed.
+- **GloVe-100** (Pennington, Socher, Manning, 2014; Twitter 27B, 100-d), packaged by ann-benchmarks (`glove-100-angular.hdf5`, 485,413,888 bytes). Not redistributed. First 2,000 of its 10,000 test queries are used; ground truth is the file's `neighbors`.
+
+### Papers, specs and prior work
+
+- Y. Malkov, D. Yashunin, *Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs*, [arXiv:1603.09320](https://arxiv.org/abs/1603.09320).
+- [vector_search-from-scratch](https://github.com/dangnguyenducanh/vector_search-from-scratch): the original Python and Numba engine this repo ports.
+- [hnswlib](https://github.com/nmslib/hnswlib) and [FAISS](https://github.com/facebookresearch/faiss): the baselines. [ann-benchmarks](https://github.com/erikbern/ann-benchmarks): datasets and the recall-against-QPS method.
+- [SimSIMD](https://github.com/ashvardanian/SimSIMD) (v6.5.16, now named NumKong): distance kernels compared in the kernel benchmark. [pybind11](https://github.com/pybind/pybind11): the Python binding.
+- AG News: X. Zhang, J. Zhao, Y. LeCun, *Character-level convolutional networks for text classification*, 2015. GloVe: J. Pennington, R. Socher, C. Manning, *GloVe: Global vectors for word representation*, 2014. MiniLM: Wang et al., *MiniLM*, 2020 (`all-MiniLM-L6-v2`).
+
+## 4. Getting Started: Setup and Running Instructions
+
+### Prerequisites
 
 Linux x86-64 with AVX2 (the scalar fallback also needs x86: the build uses `-march=x86-64-v2`), Python 3.11, g++ 13 or newer (C++20), CMake 3.24+, Ninja. GoogleTest and Google Benchmark are used if installed, otherwise CMake downloads them (that download path was not exercised on the build host, where both are installed).
 
+### Install, build and run the tests
+
 ```bash
-git clone <this repo> && cd hnsw-simd
+git clone https://github.com/dangnguyenducanh/hnsw-simd.git && cd hnsw-simd
 pip install -r requirements.txt            # numpy, numba, pybind11, h5py, matplotlib, pytest, hnswlib, faiss-cpu
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -Dpybind11_DIR=$(python -m pybind11 --cmakedir)
 cmake --build build -j4                    # writes _hnswcpp*.so next to hnsw.py, plus test_kernels and bench_kernels
 ctest --test-dir build                     # kernel tests + four disassembly (ISA) checks
 HNSW_BACKEND=numba python -m pytest -q test_engine.py test_cpp.py     # 92 passed
 HNSW_BACKEND=cpp   python -m pytest -q test_engine.py test_cpp.py     # 92 passed
+```
 
+### Get the data and run a smoke test
+
+```bash
 python get_data.py agnews                  # AG News -> MiniLM embeddings, about 15 minutes on CPU
 python get_data.py glove                   # 485 MB from ann-benchmarks
 python ann_benchmark.py --dataset agnews --quick       # smoke test: 10k docs, 3 ef values, 2 reps, writes logs/
 ```
+
+### Reproduce the results
 
 The full benchmark runs of this README (the cores are the ones of the build host: single-thread timing on one core, 4-thread timing on four others; adapt the `taskset` ranges to your machine, and keep the machine otherwise idle if you can):
 
@@ -243,9 +316,11 @@ taskset -c 4-7 python ann_benchmark.py --dataset glove  --mode batch --threads 4
 python summarize.py                                                                 # results/summary.md and the two PNG plots
 ```
 
-`run_m4.sh` is the exact script used. Other experiments: `python profile_search.py` (time split), `python kernel_benchmark.py` (kernel table; runs `build/bench_kernels`), `python perf_ladder.py --phase single` and `--phase t4` then `python ladder_table.py` (ladder), `python parity_agnews.py` (C++ equals Numba on 500 real queries), `python hnswlib_prefetch_check.py`. The AVX2 module is picked at import by CPU detection; `HNSW_KERNEL=scalar` forces the scalar kernels, `HNSW_BACKEND=numba` forces the Numba search.
+`run_m4.sh` is the exact script used. Other experiments: `python profile_search.py` (time split), `python kernel_benchmark.py` (kernel table; runs `build/bench_kernels`), `python perf_ladder.py --phase single` and `--phase t4` then `python ladder_table.py` (ladder), `python parity_agnews.py` (C++ equals Numba on 500 real queries), `python hnswlib_prefetch_check.py`. The AVX2 module is picked at import by CPU detection; `HNSW_KERNEL=scalar` forces the scalar kernels, `HNSW_BACKEND=numba` forces the Numba search. The table under [Where each number in this README comes from](#where-each-number-in-this-readme-comes-from) lists the command for each result.
 
-Python API (the original signatures are unchanged):
+### Python API
+
+The original signatures are unchanged:
 
 ```python
 from hnsw import HNSWIndex
@@ -254,31 +329,35 @@ idx.add(vectors); idx.search(query, k=10, ef=50)                    # [(id, cosi
 ids, scores = idx.search_batch(queries, k=10, ef=50, threads=4)     # new: int32 [nq, k], float32 [nq, k]
 ```
 
-## Data notes and limits
+## 5. How to Contribute and Report Issues
 
-- **AG News**: 120,000 training texts and the first 500 test texts of `fancyzhx/ag_news` (Zhang, Zhao, LeCun, 2015; non-commercial research use), embedded with `sentence-transformers/all-MiniLM-L6-v2` (Apache-2.0), L2-normalized. `get_data.py` rebuilds the file; its first 2,000 documents and the 500 queries match the file used here to 3e-7 (checked). Not redistributed.
-- **GloVe-100** (Pennington, Socher, Manning, 2014; Twitter 27B, 100-d), packaged by ann-benchmarks (`glove-100-angular.hdf5`, 485,413,888 bytes). Not redistributed. First 2,000 of its 10,000 test queries are used; ground truth is the file's `neighbors`.
-- **One machine, a shared one**: Intel Core Ultra 9 285K (AVX2 and AVX-VNNI, no AVX-512), other users' jobs at load average 15-33 during the final runs. Timing is pinned to cores, interleaved, repeated and reported with min-max, but absolute QPS will differ on another machine and the C++/Numba ratios should be re-measured there.
+Open issues and pull requests at https://github.com/dangnguyenducanh/hnsw-simd. For a bug report, include the commit, your CPU (AVX2 or not), the compiler version and the failing command with its output.
+
+Before a pull request, run the same checks as the build above:
+
+```bash
+ctest --test-dir build
+HNSW_BACKEND=numba python -m pytest -q test_engine.py test_cpp.py
+HNSW_BACKEND=cpp   python -m pytest -q test_engine.py test_cpp.py
+```
+
+All three must pass (92 tests in the two pytest runs). If you change the C++ code, also configure a second build directory with `-DHNSW_SANITIZE=ON` (ASan + UBSan) and run `test_cpp.py` against it. If you change a kernel or the search, `python parity_agnews.py` checks that C++ still returns the same ids as Numba on real queries. The repo uses no linter or formatter. A performance claim in a pull request should come with the command, the load average and the min-max over interleaved repetitions, as in `PERF_LOG.md`.
+
+## 6. Conclusion and License
+
+This project shows that the gain of C++ over Numba on this index does not come from a faster dot product but from the memory access pattern of the search: smaller rows (int8), loads in flight (prefetch) and small hot structures. Without SIMD the C++ search loses to Numba, and FAISS is ahead in float32 at 4 threads (see [Where C++ loses](#where-c-loses)).
+
+### Limits
+
 - The engine is cosine only (it normalizes on insert). That is why SIFT-1M (Euclidean) is not run.
 - Only **unfiltered top-k search** is C++. Index build, delete repair and filtered search are the original Numba code.
 - AVX-512 is untested, and no AVX-512 code exists, by design.
-- The baselines are the pip builds in this environment: hnswlib 0.8.0 (compiled here from the sdist) and FAISS 1.16.1 `IndexHNSWFlat`, with the same `M`, `ef_construction` and seed as ours. They are used as yardsticks only; the engine never imports them.
 - The int8 numbers use a quantized index; recall is almost the same as float32 at the same `ef` on AG News (0.952 against 0.951) but not identical.
-- The `git_sha` column of the result CSVs reads `f381904+dirty` (`15e85d4+dirty` for the prefetch check): the working tree held only edits to `summarize.py`, `run_m4.sh` and the new check script, no engine or benchmark change.
-- GloVe peak memory (2.98 GB) is close to a 3 GB budget because four engines share one process; `--engines` splits them.
 
-## Repo layout
+### Next steps
 
-- `hnsw.py`, `search.py`: the Numba engine and vector store (originals plus the backend switch, `search_batch`).
-- `cpp/`: `kernels*.h|cpp` (scalar and AVX2 distance kernels, CPU detection), `search_impl.h` (descent and layer-0 beam search, compiled once per instruction set), `module.cpp` (pybind11 `Graph`), `test_kernels.cpp`, `bench_kernels.cpp`.
-- `test_engine.py`, `test_cpp.py`: tests. `CMakeLists.txt`: the build and `ctest` checks.
-- `profile_search.py`, `kernel_benchmark.py`, `perf_ladder.py`, `ann_benchmark.py`, `summarize.py`, `parity_agnews.py`, `hnswlib_prefetch_check.py`, `get_data.py`, `run_m4.sh`: experiments.
-- `results/`: every CSV, JSON and plot quoted here. `SPEC.md`: the contract. `PROGRESS.md`: the log and all decisions. `PERF_LOG.md`: one row per performance fact, with load and spread.
+- A fused node layout (links and vector in one contiguous record), int8 x int8 search with a quantized query, SIFT-1M (needs an L2 metric in the build path of both backends) and GloVe at `M=32`, `ef_construction=200` were not tried or run; the reasons are under [What didn't work](#what-didnt-work).
 
-## References and credits
+### License
 
-- Y. Malkov, D. Yashunin, *Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs*, [arXiv:1603.09320](https://arxiv.org/abs/1603.09320).
-- [vector_search-from-scratch](https://github.com/dangnguyenducanh/vector_search-from-scratch): the original Python and Numba engine this repo ports.
-- [hnswlib](https://github.com/nmslib/hnswlib) and [FAISS](https://github.com/facebookresearch/faiss): the baselines. [ann-benchmarks](https://github.com/erikbern/ann-benchmarks): datasets and the recall-against-QPS method.
-- [SimSIMD](https://github.com/ashvardanian/SimSIMD) (v6.5.16, now named NumKong): distance kernels compared in the kernel benchmark. [pybind11](https://github.com/pybind/pybind11): the Python binding.
-- AG News: X. Zhang, J. Zhao, Y. LeCun, *Character-level convolutional networks for text classification*, 2015. GloVe: J. Pennington, R. Socher, C. Manning, *GloVe: Global vectors for word representation*, 2014. MiniLM: Wang et al., *MiniLM*, 2020 (`all-MiniLM-L6-v2`).
+The code is released under the MIT License, see [LICENSE](LICENSE). Third-party data and code keep their own licences: AG News (non-commercial research use), GloVe, `all-MiniLM-L6-v2` (Apache-2.0), hnswlib, FAISS, SimSIMD and pybind11. None of the datasets is redistributed.

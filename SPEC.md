@@ -23,11 +23,8 @@ Why a quant firm cares: it is the same work as a low-latency hot path. Profile f
 memory system, change one thing at a time, measure with interleaved runs and report spread, and keep
 a correctness oracle (the Numba path) that the fast path must match bit for bit where arithmetic allows.
 
-Target CV bullet (placeholders filled only from `results/summary.md`, see §6):
-
-> Ported the search hot path of my from-scratch HNSW engine to C++ (pybind11) with AVX2 float32/int8
-> distance kernels and neighbor prefetching: [X]× the Numba version's queries/s at recall@10 = 0.95 on
-> [dataset], within [Y]% of hnswlib at equal recall.
+Headline claim: the queries/s of the C++ search path against the Numba version [X] and against hnswlib [Y]
+at recall@10 = 0.95 on one [dataset]. The placeholders are filled only from `results/summary.md`, see §6.
 
 ## 2. Data
 
@@ -36,7 +33,7 @@ already exist on this host (read-only, owned by the old repo); link them, do not
 
 | name | source | size | schema | use |
 |---|---|---|---|---|
-| AG News 120k MiniLM | `~/dangnguyenducanh/vtss/vector_search-from-scratch/data/agnews_minilm.npz` (made by the old repo's `real_benchmark.embeddings()`) | 185,088,508 B | `docs` float32 [120000, 384], `queries` float32 [500, 384]; rows already L2-normalized (norm 1.0 checked) | headline dataset (CV bullet), M1 profile, M3 ladder |
+| AG News 120k MiniLM | `~/dangnguyenducanh/vtss/vector_search-from-scratch/data/agnews_minilm.npz` (made by the old repo's `real_benchmark.embeddings()`) | 185,088,508 B | `docs` float32 [120000, 384], `queries` float32 [500, 384]; rows already L2-normalized (norm 1.0 checked) | headline dataset, M1 profile, M3 ladder |
 | GloVe-100 angular | `~/dangnguyenducanh/vtss/vector_search-from-scratch/data/glove-100-angular.hdf5` = `http://ann-benchmarks.com/glove-100-angular.hdf5` | 485,413,888 B (equals the server's Content-Length, checked 2026-12-09) | `train` float32 [1183514, 100] (not normalized, norms 4–8), `test` float32 [10000, 100], `neighbors` int32 [10000, 100], `distances` float32 [10000, 100]; attr `distance=angular` | ann-benchmarks dataset, 10× the size of AG News |
 | SIFT-1M (stretch S1 only) | `http://ann-benchmarks.com/sift-128-euclidean.hdf5` | 525,128,288 B (HEAD 200, 2026-12-09) | `train` [1000000, 128], `test` [10000, 128], `neighbors`, `distances`; euclidean | only if stretch S1 runs (§5, §9) |
 
@@ -88,7 +85,7 @@ No index files are cached on disk (disk budget 2 GB; every benchmark builds its 
 | part | where it runs | why |
 |---|---|---|
 | store, normalize, int8 quantize (`search.py`) | Python/NumPy, unchanged | not the hot path |
-| build, delete repair, connectivity pass (`hnsw.py`) | Numba, unchanged | the bullet is about search; keeping the build identical means both backends search the **same graph** |
+| build, delete repair, connectivity pass (`hnsw.py`) | Numba, unchanged | the headline claim is about search; keeping the build identical means both backends search the **same graph** |
 | filtered search (`search(filter=...)`) | Numba, unchanged | filter planner and allow-mask walk are out of scope; the C++ path serves unfiltered top-k |
 | unfiltered top-k query: greedy descent on upper layers + beam search on layer 0 | **C++** (new), Numba kept as the oracle | the hot path |
 | batch queries over threads (`search_batch`, new) | C++ `std::thread`; Numba `prange` twin | multi-thread benchmark needs a fair Numba baseline |
@@ -193,7 +190,7 @@ Metrics:
 
 | baseline | settings | note |
 |---|---|---|
-| Numba f32 (old engine, unchanged) | M=16, ef_construction=100, seed 0 | the oracle and the "Numba version" in the bullet |
+| Numba f32 (old engine, unchanged) | M=16, ef_construction=100, seed 0 | the oracle and the "Numba version" in the headline claim |
 | Numba int8 | same, `int8=True` | twin of C++ int8 |
 | hnswlib 0.8.0 | `space="ip"`, M=16, ef_construction=100, random_seed=0, `set_ef(max(ef, k))` | compiled on this host from the sdist (wheel tag `linux_x86_64`); its setup.py adds `-march=native` unless `HNSWLIB_NO_NATIVE` is set: verify and record |
 | FAISS 1.16.1 `IndexHNSWFlat` | `METRIC_INNER_PRODUCT`, M=16 (layer 0 gets 2M), efConstruction=100, `efSearch=ef` | pip wheel; record `faiss.get_compile_options()` |
@@ -358,17 +355,17 @@ GloVe sanity range (uncommitted, old repo working tree, load 45–65): Numba rec
   numbers and any rung that did not pay); reproduce steps with generic commands; data notes, licences and
   limits; credits the original repo; says plainly where C++ loses (e.g. scalar, or against FAISS).
 - Accept: every number in the README comes from a file in `results/` and names the command that made it;
-  the CV bullet's [X], [dataset], [Y] are filled from `results/summary.md` or left empty.
+  the headline [X], [dataset], [Y] are filled from `results/summary.md` or left empty.
 
-## 6. Measurement plan for the CV bullet
+## 6. Measurement plan for the headline numbers
 
 | placeholder | metric | where it comes from | protocol |
 |---|---|---|---|
 | [dataset] | — | decision | **AG News 120k (384-d MiniLM sentence embeddings)**: the only dataset where M=16/efC=100 reaches 0.95 (GloVe tops at ~0.91). If the README also wants GloVe, it is quoted at recall 0.90, never mixed into the 0.95 claim. |
 | [X] | QPS@0.95(best C++ variant) / QPS@0.95(Numba f32) | `results/agnews_query_t1.csv` → `summarize.py` | 1 thread (core 3), one query per `search()` call through the unchanged Python API, 500 queries, 9 interleaved reps. Ratio computed **per rep** (same rep, same minute) and reported as the median with min–max; the ef of each side is the smallest grid ef with recall ≥ 0.95. "Best C++ variant" is named (f32 or int8). The like-for-like ratios C++ AVX2 f32 / Numba f32 and C++ AVX2 int8 / Numba int8 are reported next to it. |
-| [Y] | 100 · (QPS@0.95(hnswlib) − QPS@0.95(best C++)) / QPS@0.95(hnswlib) | same file and run | Same protocol. If C++ is faster, Y is negative and the bullet reads "[|Y|]% faster than hnswlib". The batch-mode (`agnews_batch_t1`) value is shown next to it, since hnswlib's per-call Python overhead differs from ours. |
+| [Y] | 100 · (QPS@0.95(hnswlib) − QPS@0.95(best C++)) / QPS@0.95(hnswlib) | same file and run | Same protocol. If C++ is faster, Y is negative and the claim reads "[|Y|]% faster than hnswlib". The batch-mode (`agnews_batch_t1`) value is shown next to it, since hnswlib's per-call Python overhead differs from ours. |
 
-Secondary numbers for the README (not in the bullet): the same X and Y in batch mode at 1 and 4 threads,
+Secondary numbers for the README (not in the headline claim): the same X and Y in batch mode at 1 and 4 threads,
 QPS@0.90 on GloVe, the memory-stall share from M1, and the per-rung gains from PERF_LOG.
 
 ## 7. Experiments matrix, results table, key plot
@@ -501,7 +498,7 @@ updated, and a Conventional Commit (no Co-Authored-By trailer, no "Generated wit
 ### Step 3 — Benchmarks on AG News and GloVe, 1 and 4 threads (M4)
 - Milestones: M4 (+ stretch S1, S2 only if everything else is done).
 - Goal: recall@10 vs QPS curves for all eight variants on both datasets, single thread and 4 threads,
-  produced by committed scripts with spread, load and memory recorded, and the CV-bullet numbers derived.
+  produced by committed scripts with spread, load and memory recorded, and the headline numbers derived.
 - Acceptance:
   - `results/agnews_query_t1.csv`, `agnews_batch_t1.csv`, `agnews_batch_t4.csv`, `glove_query_t1.csv`,
     `glove_batch_t4.csv`: every variant × ef of the grids, interleaved reps (AG News 9, GloVe 5), load
@@ -514,7 +511,7 @@ updated, and a Conventional Commit (no Co-Authored-By trailer, no "Generated wit
     min–max, ef used) and `results/agnews_recall_qps.png`, `results/glove_recall_qps.png` (< 1 MB each).
   - Stretch S1/S2 either have their CSVs or a "not run: reason" line in PROGRESS.md.
 
-### Step 4 — README, CV bullet, polish (M5)
+### Step 4 — README, headline numbers, polish (M5)
 - Milestones: M5 and final polish.
 - Goal: a public-ready repo the owner can defend line by line: README with measured results, the key plot,
   per-optimization gains, honest losses, reproduce steps; code comments that explain why.
@@ -524,7 +521,7 @@ updated, and a Conventional Commit (no Co-Authored-By trailer, no "Generated wit
     any rung that did not pay), reproduce steps with generic commands, data notes/licences/limits,
     references (HNSW paper, hnswlib, FAISS, ann-benchmarks, SimSIMD, pybind11) and credit to the original repo;
     it states plainly where C++ loses.
-  - Every README number traces to a file in `results/` and the command that made it; the CV bullet's [X],
+  - Every README number traces to a file in `results/` and the command that made it; the headline [X],
     [dataset], [Y] filled only from `results/summary.md`, otherwise left empty.
   - Fresh-clone check in a temp dir: clone → cmake build → `pytest` (both backends) green →
     `python ann_benchmark.py --dataset agnews --quick` runs.
